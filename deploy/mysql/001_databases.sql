@@ -1,0 +1,12 @@
+CREATE DATABASE IF NOT EXISTS campus_platform CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'platform_app'@'%' IDENTIFIED BY 'local-platform-only';
+GRANT ALL PRIVILEGES ON campus_platform.* TO 'platform_app'@'%';
+CREATE DATABASE IF NOT EXISTS campus_m1 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'm1_app'@'%' IDENTIFIED BY 'local-m1-only';
+GRANT ALL PRIVILEGES ON campus_m1.* TO 'm1_app'@'%';
+CREATE DATABASE IF NOT EXISTS campus_m2 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'm2_app'@'%' IDENTIFIED BY 'local-m2-only';
+GRANT ALL PRIVILEGES ON campus_m2.* TO 'm2_app'@'%';
+CREATE DATABASE IF NOT EXISTS campus_m3 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'm3_app'@'%' IDENTIFIED BY 'local-m3-only';
+GRANT ALL PRIVILEGES ON campus_m3.* TO 'm3_app'@'%';
