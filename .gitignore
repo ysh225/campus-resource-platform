@@ -36,3 +36,5 @@ target/
 *.class
 .DS_Store
 .pnpm-store/
+
+frontend\.verification

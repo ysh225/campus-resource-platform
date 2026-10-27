@@ -1,0 +1,22 @@
+{
+  "generatedAt": "2026-10-26T16:31:36.752Z",
+  "node": "24.20.0",
+  "selectedTask": null,
+  "command": [
+    "C:\\Program Files\\nodejs\\node.exe",
+    "--test",
+    "tests/api.test.js"
+  ],
+  "testFiles": [
+    "tests/api.test.js"
+  ],
+  "discoveredM3Tests": [],
+  "missingMappedTests": [
+    "frontend\\tests\\m3\\task01-shell-and-errors.test.js",
+    "frontend\\tests\\m3\\task02-create-ticket.test.js",
+    "frontend\\tests\\m3\\task03-my-tickets.test.js",
+    "frontend\\tests\\m3\\task04-ticket-detail.test.js"
+  ],
+  "exitCode": 0,
+  "missingTestsCauseFailure": true
+}
