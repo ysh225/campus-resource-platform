@@ -25,6 +25,9 @@ campus:
   version: ${APP_VERSION:local}
   m1-url: ${M1_URL:http://localhost:8082}
   m2:
+    workflow:
+      seed-enabled: ${M2_WORKFLOW_SEED_ENABLED:false}
+      final-approver-password: ${M2_WORKFLOW_FINAL_APPROVER_PASSWORD:}
     rooms:
       seed-enabled: ${M2_ROOMS_SEED_ENABLED:false}
       time-step-minutes: ${M2_ROOM_TIME_STEP_MINUTES:30}

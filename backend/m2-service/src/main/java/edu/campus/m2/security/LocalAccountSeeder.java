@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Opt-in development fixtures, separate from Flyway structure migrations. Never logs passwords. */
+@org.springframework.core.annotation.Order(10)
 @Component
 @Profile("dev")
 @ConditionalOnProperty(name = "campus.m2.auth.seed-enabled", havingValue = "true")

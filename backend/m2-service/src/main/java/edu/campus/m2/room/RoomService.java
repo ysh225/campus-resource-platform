@@ -48,11 +48,21 @@ public class RoomService {
     }
 
     public CheckResult check(String roomId, CheckRequest request) {
+        RoomCatalog.Room room = requireApplicationRoom(roomId);
+        return checkRoom(room, request);
+    }
+
+    public RoomCatalog.Room requireApplicationRoom(String roomId) {
         CurrentUser user = authorization.requireApplicant();
         RoomCatalog.Room room = visibleRoom(roomId, user);
         if ("DEPARTMENT".equals(room.accessScope()) && !user.departmentId().equals(room.departmentId())) {
             throw edu.campus.m2.security.AccessProblem.forbidden();
         }
+        return room;
+    }
+
+    private CheckResult checkRoom(RoomCatalog.Room room, CheckRequest request) {
+        String roomId = room.id();
         if (request == null || request.startTime() == null || request.endTime() == null || request.attendeeCount() == null
                 || request.attendeeCount() < 1 || request.attendeeCount() > 10000
                 || request.startTime().getYear() < 1 || request.startTime().getYear() > 9999

@@ -5,6 +5,8 @@ spring:
     password: ${M2_TEST_DB_PASSWORD:}
 campus:
   m2:
+    workflow:
+      seed-enabled: false
     rooms:
       seed-enabled: false
       time-step-minutes: 30

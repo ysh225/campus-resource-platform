@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Development fixtures only. Existing room definitions and opening windows are preserved. */
+@org.springframework.core.annotation.Order(20)
 @Component
 @Profile("dev")
 @ConditionalOnProperty(name = "campus.m2.rooms.seed-enabled", havingValue = "true")
