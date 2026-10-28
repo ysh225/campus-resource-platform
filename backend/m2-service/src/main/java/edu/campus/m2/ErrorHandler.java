@@ -4,6 +4,15 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 @RestControllerAdvice
 public class ErrorHandler {
+ @ExceptionHandler(edu.campus.m2.room.RoomProblem.class)
+ ResponseEntity<ApiResponse<Void>> room(edu.campus.m2.room.RoomProblem ex) {
+  return ResponseEntity.status(ex.status()).body(new ApiResponse<>(ex.code(),ex.getMessage(),null));
+ }
+ @ExceptionHandler({org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+                   org.springframework.web.bind.MissingServletRequestParameterException.class})
+ ResponseEntity<ApiResponse<Void>> query(Exception ex) {
+  return ResponseEntity.badRequest().body(new ApiResponse<>("INVALID_ARGUMENT","查询参数格式不正确",null));
+ }
  @ExceptionHandler(edu.campus.m2.security.AccessProblem.class)
  ResponseEntity<ApiResponse<Void>> access(edu.campus.m2.security.AccessProblem ex) {
   return ResponseEntity.status(ex.status()).body(new ApiResponse<>(ex.code(),ex.getMessage(),null));

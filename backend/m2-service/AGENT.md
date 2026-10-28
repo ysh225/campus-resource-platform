@@ -2,7 +2,7 @@
 
 > 阅读对象：负责 M2 的前端 Agent，以及后续负责 M1/M2/M3 跨模块联动的 Agent。
 > 维护者：黄浩洋所负责的 M2 后端开发 Agent。
-> 最后核对：2026-10-28；当前阶段：独立模块开发；功能点1（M2-BE-01）已实现并验证，其余9项业务待实现。
+> 最后核对：2026-10-28；当前阶段：独立模块开发；功能点1、2（M2-BE-01/02）已实现并验证，其余8项业务待实现。
 
 前端Agent优先阅读第3～5节，核对功能状态和实际接口；联动Agent优先阅读第1、3.3、6节，明确暂缓范围与未来接入信息。后续M2后端开发Agent每次交付必须按第7节同步维护本文。
 
@@ -13,7 +13,7 @@
 用户最新要求优先于仓库旧规划；任务书保留为最终需求依据，本文记录分阶段实现方式，不将任务书中的跨模块要求提前纳入当前实现。
 
 - 当前不实现 M2→M1 占用/释放、不接 M3 维修联动，不以其他模块业务完成为 M2 开发前置条件。
-- 身份已采用M2本库账号、显式权限及持久化Bearer会话；教室基础数据将在功能点2中实现。当前不调用platform/M1/M3获取身份或教室数据。
+- 身份已采用M2本库账号、显式权限及持久化Bearer会话；教室基础数据也已在M2本库实现。当前不调用platform/M1/M3获取身份或教室数据。
 - 本地开发数据、测试替身、真实业务实现必须区分。申请资格和审批权限仍由服务端判断，不能因暂不集成统一认证就把授权交给前端。
 - 预留清晰的数据标识、业务状态变化和外部能力接入位置；当前不建设跨服务重试、补偿、对账等完整机制，也不为了“预留”堆砌空表和空接口。
 - 任务书中的最终跨模块要求仍保留为后续阶段待办，不将“暂缓”写成“已完成”或永久删除。
@@ -30,7 +30,7 @@
 | M2后端 | `backend/m2-service/`，Java21 / Spring Boot3.5.0 |
 | Java包 | `src/main/java/edu/campus/m2/`（以下源码路径相对M2后端目录） |
 | 数据库 | MySQL，M2自己的`campus_m2`库；禁止跨库读写其他模块 |
-| 迁移 | `src/main/resources/db/migration/`；V1服务元数据，新增V2本地身份4张表；后续从V3起协调 |
+| 迁移 | `src/main/resources/db/migration/`；V1服务元数据、V2身份4张表、V3教室及开放时段2张表；后续从V4起协调 |
 | 测试 | `src/test/java/edu/campus/m2/` |
 | M2前端 | 仓库`frontend/src/modules/m2/`，目前`Index.vue`为占位页 |
 | 前端请求封装 | 仓库`frontend/src/shared/api.js` |
@@ -40,21 +40,22 @@
 
 当前Compose仍启动全组服务，这是已有部署方式，不表示M2独立阶段必须调用其他模块。运行命令与本机配置见仓库`docs/m2/local-deployment.md`。
 
-独立阶段的业务验收不得依赖M1/M3/platform在线：后续需记录M2单独启动所需的数据库、配置、开发数据与命令，并验证提交、审批、撤销、超时闭环。现有`scripts/smoke.py`依赖全栈及M1，只能验证旧骨架；现有`integration-check`不计入独立业务验收，也不作为业务就绪条件。身份功能已验证独立运行；申请/审批闭环尚未实现，不能提前标为通过。
+独立阶段的业务验收不得依赖M1/M3/platform在线：后续需记录M2单独启动所需的数据库、配置、开发数据与命令，并验证提交、审批、撤销、超时闭环。现有`scripts/smoke.py`依赖全栈及M1，只能验证旧骨架；现有`integration-check`不计入独立业务验收，也不作为业务就绪条件。身份与教室查询功能已验证独立运行；申请/审批闭环尚未实现，不能提前标为通过。
 
 ## 3. 已实现与待实现功能台账
 
-### 3.1 已实现（包含身份基础；申请及审批业务仍未实现）
+### 3.1 已实现（身份、教室及条件查询；申请及审批业务仍未实现）
 
 | 编号 | 能力 | 实现位置 | 验证情况 |
 | --- | --- | --- | --- |
 | M2-BASE-01 | 服务启动和身份/version诊断 | `Application.java`、`SystemController.java` | 本地启动成功；`SystemControllerTest.exposesServiceIdentity`通过 |
-| M2-BASE-02 | 本库Flyway初始化 | `V1__service_metadata.sql`、`V2__m2_local_identity.sql` | 真实MySQL验证V1升级至V2，以及空库重放V1/V2；无申请/审批表 |
+| M2-BASE-02 | 本库Flyway初始化 | V1、V2、V3迁移 | 真实MySQL验证从V2升级V3，以及空库重放V1～V3；无申请/审批表 |
 | M2-BASE-03 | 现存M2→M1诊断调用 | `IntegrationController.java` | 完整smoke中HTTP调用通过；仅调用M1 ping，没有任何占用逻辑 |
 | M2-BASE-04 | HTTP依赖异常转换 | `ErrorHandler.java` | 源码将RestClientException映射503；依赖故障分支尚未专项验证 |
 | M2-BE-01 | 本地身份、会话和授权基础 | `security/`、V2迁移、`IdentitySecurityTest`、`scripts/verify_identity.py` | H2及独立MySQL测试、隔离网络HTTP与8090复验通过，详见第4.3节 |
+| M2-BE-02 | 本地教室、开放时段与申请条件 | `room/`、V3迁移、`RoomQueryTest`、`scripts/verify_rooms.py` | H2/MySQL及隔离HTTP通过，详见第4.5节 |
 
-截至本次核对，**已实现M2独立身份和资格接口，没有申请/审批业务操作接口**。platform的dev登录令牌与M2令牌互不通用，M2未接入统一认证。
+截至本次核对，**已实现M2独立身份、教室和条件查询接口，没有申请/审批业务操作接口**。platform的dev登录令牌与M2令牌互不通用，M2未接入统一认证。
 
 ### 3.2 独立阶段功能状态
 
@@ -63,7 +64,7 @@
 | 编号 | 功能点 | 独立阶段范围 | 当前状态 |
 | --- | --- | --- | --- |
 | M2-BE-01 | 独立身份、申请资格与审批权限 | 本库账号及Bearer会话、申请资格接口、本人/审批范围校验服务；禁止自审 | 已实现并验证：M2测试18项，真实MySQL复跑18项；真实申请接口接入留待后续功能 |
-| M2-BE-02 | 教室与申请条件查询 | 提供M2所需本地教室数据、容量/开放规则；内部冲突控制见M2-BE-11；不承诺包含M1预约或M3维修情况 | 待实现，数据来源待定 |
+| M2-BE-02 | 教室与申请条件查询 | 本库教室、每周开放时段、可见范围、申请规则和条件校验；内部冲突仍属M2-BE-11 | 已实现并验证；新增23项教室测试，M2共41项在H2/MySQL通过，见4.4～4.5节 |
 | M2-BE-03 | 提交申请 | 校验教室、时段、用途、人数等，持久化申请及流程，处理重复提交 | 待实现 |
 | M2-BE-04 | 我的申请、详情、历史 | 分页/筛选、状态及审批记录，限制可见范围 | 待实现 |
 | M2-BE-05 | 主动撤销 | 校验本人、可撤销状态与截止条件；仅处理M2状态，不调用M1释放 | 待实现，获批后撤销规则待定 |
@@ -79,7 +80,7 @@
 | --- | --- | --- |
 | M2-BE-10 | M1真实动态可用性、整室占用、按来源释放、失败重试/补偿/对账 | 暂缓；没有业务接口或适配器实现 |
 | D1接入 | 用统一身份、组织和服务认证替换/接管独立阶段适配 | 暂缓；本地IdentityProvider已实现，替换方式见第6节 |
-| D2接入 | 将M2本地教室标识和数据来源映射到统一空间主数据 | 暂缓；本地数据方案尚未实现 |
+| D2接入 | 将M2本地教室标识和数据来源映射到统一空间主数据 | 暂缓；已实现RoomCatalog/LocalRoomCatalog，稳定本地教室ID及替换点见4.4节 |
 | D3/D4接入 | 通知、操作审计服务调用及失败处理 | 暂缓；不据此阻塞M2核心业务 |
 | M3相关 | 维修限制与申请/获批结果的冲突处置及多来源限制共存 | 暂缓，规则待集成阶段细化 |
 
@@ -89,8 +90,8 @@
 
 按依赖实施，不按需求编号从小到大机械执行：
 
-1. M2-BE-01：独立身份、申请资格与审批权限（已完成，下一步从第2项继续）。
-2. M2-BE-02：本地教室与申请条件查询。
+1. M2-BE-01：独立身份、申请资格与审批权限（已完成）。
+2. M2-BE-02：本地教室与申请条件查询（已完成，下一项是第3项审批流程与状态模型）。
 3. M2-BE-06：多级审批流程与状态模型。
 4. M2-BE-03：提交申请。
 5. M2-BE-04：我的申请、详情与历史。
@@ -116,6 +117,10 @@
 | GET | `/api/m2/auth/me` | M2 Bearer | 可信用户及权限，见4.1 | 未登录/失效401 | 当前身份 |
 | POST | `/api/m2/auth/logout` | M2 Bearer；不需要请求体 | null | 未登录/失效401 | 撤销当前会话 |
 | GET | `/api/m2/eligibility` | M2 Bearer；不接收用户ID | 申请资格及审批基础范围，见4.1 | 未登录/失效401；无资格返回200+false | 资格展示 |
+| GET | `/api/m2/rooms` | page、size、buildingCode、minCapacity、includeDisabled | items、total、page、size | M2认证；范围过滤；400参数错误 | 本地教室列表 |
+| GET | `/api/m2/rooms/{roomId}` | 路径中的教室ID | room、openingWindows | M2认证；不存在/越范围统一404 | 本地教室详情 |
+| GET | `/api/m2/application-options` | 无 | 当前时间/申请规则及检查范围 | M2认证 | 前端规则查询 |
+| POST | `/api/m2/rooms/{roomId}/check-application` | 带偏移startTime、endTime、attendeeCount | eligible、violations及明确的未检查项目 | 申请权限；400/401/403/404；条件不符200+false | 无写入的条件预检 |
 
 成功响应外层为：
 
@@ -151,7 +156,7 @@
 - 资格结果及本轮身份错误码已实现，见第4.1节；申请DTO、申请状态、分页及审批意见字段仍未实现/冻结。前端不能把mock成功记录为真实联调通过。
 - 独立阶段页面应明确“仅M2模块审批，尚未接入跨模块占用/维修校验”；不能因本地审批通过展示“全平台座位已占用”。后续真实字段确定后以接口返回结果驱动展示，不在前端自行推进审批或判断超时结果。
 
-骨架基线为`e5edb282ae65c69dfcc6ffa6dd54ba8ffccf725f`；本轮代码在`feat/m2-local-identity`；具体提交及远端状态以Git记录为准。身份接口的新验证见第4.3节；申请/审批业务仍未实现，依赖不可用的503分支仍未专项验证。
+骨架基线为`e5edb282ae65c69dfcc6ffa6dd54ba8ffccf725f`；功能点1提交为`7e87192`；功能点2分支为`feat/m2-room-query`，基于功能点1开发。具体提交及远端状态以Git记录为准。身份接口的新验证见第4.3节；申请/审批业务仍未实现，依赖不可用的503分支仍未专项验证。
 
 ### 4.1 身份接口详细契约（已实现）
 
@@ -197,7 +202,7 @@ expiresAt是服务端实际生成的UTC绝对时间，上例仅演示格式。�
 }
 ```
 
-缺少申请权限时`eligibleToApply=false`、`ineligibilityReason="MISSING_APPLICATION_PERMISSION"`。canApprove需要`m2:approval:review`且至少有一个审批院系范围；不代表该用户可处理任意申请/当前审批环节。尚无具体教室/开放时间/申请状态校验，这些由后续功能实现。
+缺少申请权限时`eligibleToApply=false`、`ineligibilityReason="MISSING_APPLICATION_PERMISSION"`。canApprove需要`m2:approval:review`且至少有一个审批院系范围；不代表该用户可处理任意申请/当前审批环节。具体教室/时段/容量条件请调用第4.4节的check-application；申请状态和当前审批环节校验仍待后续功能实现。
 
 **POST /api/m2/auth/logout**：需要有效M2令牌，无业务请求体；返回data=null，只撤销当前令牌，其他会话保留。被撤销/已过期令牌再调用返回401，不伪装成仍已登录。服务不使用Cookie、HTTP Basic或表单会话认证。
 
@@ -229,7 +234,7 @@ docker compose -f compose.yaml -f .env.compose.local.yaml up -d mysql m2
 
 后续统一认证接入时替换`IdentityProvider`的本地实现，并调整/停用独立登录入口；CurrentUser及M2Authorization作为业务层身份和权限边界保留。统一用户ID与m2-local-*需要显式映射，不能默认相等。不可让本地和远程IdentityProvider同时成为不明确的候选Bean。
 
-### 4.3 本轮验证记录（2026-10-28）
+### 4.3 功能点1验证记录（2026-10-28，历史记录）
 
 - 本地容器全后端verify：24项通过，失败/错误/跳过均0；其中M2为18项（ping 1项、IdentitySecurityTest 17项）。测试实际经过Spring Security过滤链、JDBC会话及真实权限守卫，没有mock掉被测逻辑。
 - 独立MySQL8测试库`campus_m2_auth_test`复跑相同M2测试：18项通过；空库应用V1/V2成功。测试库独立于业务库，测试清理不修改业务数据。
@@ -251,6 +256,80 @@ python3 backend/m2-service/scripts/verify_identity.py --credentials-file .env
 
 本轮未修改前端、全组contracts或M1/M3/platform业务，也未完成申请提交、流程或审批业务。接口的实际契约暂由本文件维护，后续跨模块Agent再统一对齐公共契约。
 
+### 4.4 功能点2：教室及条件查询契约（已实现）
+
+**GET /api/m2/rooms**：所有已认证M2用户可查询其可见教室。分页page从1开始、size默认20上限100；buildingCode为精确匹配的楼栋编码（1～64字符），minCapacity为1～10000整数，includeDisabled默认false。按buildingCode、roomNumber、id稳定排序，权限过滤在分页及total计算之前执行。未知筛选值返回空列表；非法参数返回400/INVALID_ARGUMENT。
+
+- CAMPUS教室对全部已认证用户可见；DEPARTMENT教室对本院系用户及具有有效审批权限/范围的审批人可见。
+- 审批范围只扩展查询，不授予跨院系申请权。申请预检还要求申请权限，并且教室为CAMPUS或归属本人院系。
+- 不接受客户端userId/departmentId决定访问范围；不可见教室与不存在教室统一404/ROOM_NOT_FOUND。
+- 停用教室默认不出现在列表；includeDisabled=true可查询范围内停用教室；详情会如实返回enabled=false。
+
+列表data示例（items每项为Room对象）：
+
+```json
+{
+  "items": [{"id":"m2-room-campus-101","name":"公共教室101","buildingCode":"M2-BUILDING-A","buildingName":"教学楼A","roomNumber":"101","capacity":40,"departmentId":"dept-software","accessScope":"CAMPUS","enabled":true}],
+  "total": 1,
+  "page": 1,
+  "size": 20
+}
+```
+
+**GET /api/m2/rooms/{roomId}**：data为`{room: Room对象, openingWindows:[...]}`。每个开放时段字段为dayOfWeek（1周一～7周日）、startMinute、endMinute（从本地当天00:00起算的分钟）。例如`{dayOfWeek:1,startMinute:480,endMinute:1320}`表示周一08:00～22:00。endMinute=1440表示次日00:00边界，不代表允许跨日持续使用。可有多个时段；缺少某日时段即该日不开放，相邻或重叠时段可合并覆盖，中间有空档不能跨越。当前没有节假日/临时闭馆日历，也不提供空间管理CRUD。
+
+**GET /api/m2/application-options**：返回当前配置，前端读取这些值，不硬编码M1限制：
+
+```json
+{"timeZone":"Asia/Shanghai","intervalConvention":"[start,end)","timeStepMinutes":30,"minLeadMinutes":60,"maxDurationMinutes":480,"maxAdvanceDays":30,"allowCrossDay":false,"checkScope":"LOCAL_ROOM_RULES_ONLY","checksM2ReservationConflicts":false,"checksOtherModules":false}
+```
+
+初始值是本轮M2实现选择，不是任务书固定要求。对应环境变量：M2_ROOM_TIME_STEP_MINUTES、M2_ROOM_MIN_LEAD_MINUTES、M2_ROOM_MAX_DURATION_MINUTES、M2_ROOM_MAX_ADVANCE_DAYS。步长需为60的正整数因数；最长时长为步长整数倍、最多1440分钟；提前量0～525600分钟；提前天数1～365，非法配置启动即失败。最短提前量按服务端Instant计算，日期上限按Asia/Shanghai当天加N天，含上限当天。
+
+**POST /api/m2/rooms/{roomId}/check-application**：无业务写入的预检，不是提交申请或资源锁。请求：
+
+```json
+{"startTime":"2026-11-02T09:00:00+08:00","endTime":"2026-11-02T11:00:00+08:00","attendeeCount":10}
+```
+
+起止时间必须带偏移，统一换算到Asia/Shanghai检查；结束晚于开始，人数为1～10000整数，小数人数和畸形/缺失参数400。无申请权限403；越范围404，具有审批查询范围但不是本人院系的DEPARTMENT申请403。合法请求的条件不满足返回200且eligible=false，不伪装成成功申请。结果data：
+
+```json
+{"roomId":"m2-room-campus-101","startTime":"2026-11-02T09:00:00+08:00","endTime":"2026-11-02T11:00:00+08:00","attendeeCount":10,"eligible":true,"violations":[],"checkScope":"LOCAL_ROOM_RULES_ONLY","notChecked":["M2_RESERVATION_CONFLICTS","M1_SEAT_RESERVATIONS","M3_REPAIRS"],"evaluatedAt":"2026-10-28T08:00:00Z"}
+```
+
+示例仅演示格式；测试使用可控Clock或动态未来日期。violations是`[{code,message}]`，可能同时出现多个原因：ROOM_DISABLED、CAPACITY_EXCEEDED、START_IN_PAST、INSUFFICIENT_LEAD_TIME、ADVANCE_WINDOW_EXCEEDED、DURATION_EXCEEDED、TIME_STEP_MISMATCH、CROSS_DAY_NOT_SUPPORTED、OUTSIDE_OPENING_HOURS。开始必须晚于当前时间；起止时间按30分钟等已配置粒度对齐（秒/纳秒为0）。不跨开放日，允许结束恰为次日00:00且被当天开放时段完整覆盖。预检通过仍未检查任何M2预约、M1座位、M3维修冲突。
+
+**数据与复用入口**：V3的m2_room保存稳定ID、教室信息、院系、访问范围、启停用；m2_room_opening_window保存周开放时段。容量/日期/时段有数据库CHECK，楼栋+教室编号唯一，开放时段引用本库教室。LocalRoomSeeder独立于结构迁移，仅dev且M2_ROOMS_SEED_ENABLED=true时启用；已存在教室不会被覆盖或重置开放时段。
+
+| 开发教室ID | 容量 | 范围/状态 | 开放时间 |
+| --- | --- | --- | --- |
+| m2-room-campus-101 | 40 | CAMPUS / 启用 | 每天08:00～22:00 |
+| m2-room-software-201 | 24 | DEPARTMENT，dept-software / 启用 | 周一～周五09:00～18:00 |
+| m2-room-disabled-301 | 80 | CAMPUS / 停用 | 配置每天08:00～22:00，但停用状态始终阻止通过预检 |
+
+本机Compose覆盖已开启教室开发种子；源码默认不开启，不含正式校园空间数据。RoomCatalog是真实使用的静态教室边界，LocalRoomCatalog实现本库查询；后续D2替换时显式映射m2-room-*及楼栋ID。M2对本地教室无写入HTTP管理接口，不能把此处当作完整D2实现。
+
+后续提交/最终审批业务调用`RoomService.requireEligible(roomId, CheckRequest)`重新核对静态条件；失败抛409及首个原因码。该方法已通过测试专用守卫入口验证，当前没有提交接口，也没有动态冲突锁，后续写事务必须另加M2-BE-11并发冲突控制。核心检查在RoomService.check，不能复制到Controller或信任客户端之前的eligible=true。RoomApplicationRules保存当前配置；规则快照由后续审批/提交功能落实。
+
+### 4.5 功能点2验证记录（2026-10-28）
+
+- 新增RoomQueryTest 23项，无被测逻辑mock；覆盖认证/申请权限、分页前范围过滤、审批范围与申请权分离、禁用/容量、周日历空档、相邻重叠时段、起止边界、时间粒度/提前量/时长/日期上限、偏移归一化、跨日/00:00结束、小数人数/非法参数、参数化查询、数据库约束及开发种子幂等。
+- 完整后端verify 47项通过；M2合计41项（原18+新增23），H2和真实MySQL测试库均通过。MySQL CHECK错误码3819与H2 SQLState 23513分别核对，未放宽实际约束。
+- 业务库V2→V3升级成功；新建独立MySQL空库重放V1/V2/V3成功。V1/V2未修改，开发种子与结构迁移分离。
+- 仅连接MySQL的隔离M2容器在18083通过真实HTTP；本机8090更新后，教室、身份验证脚本和原有全栈smoke均通过。
+- 破坏验证：临时源码副本将“发现开放时间空档立即拒绝”改为跳过空档，对应测试失败，预期eligible=false实际true。工作区正确实现未修改；正确版本测试通过。
+
+验证命令（仓库根目录）：
+
+```sh
+mvn -f backend/pom.xml -pl m2-service -am verify
+python3 backend/m2-service/scripts/verify_rooms.py --credentials-file .env
+python3 backend/m2-service/scripts/verify_identity.py --credentials-file .env
+```
+
+MySQL测试设置M2_TEST_DB_URL/USER/PASSWORD到专用测试库；测试会清理身份表以及m2_room、m2_room_opening_window，严禁指向业务库。HTTP教室脚本依赖明确的开发种子，使用动态未来日期，不输出密码或令牌，不创建申请。测试专用`/api/m2/_test/require-room/*`不在部署JAR中；没有业务提交假接口。
+
 ## 5. 给M2前端Agent：业务接口交接台账
 
 以下为待交付的能力清单，**路径/字段待实现时逐项填写**，避免把旧规划中的建议URL当成已发布契约。
@@ -259,7 +338,7 @@ python3 backend/m2-service/scripts/verify_identity.py --credentials-file .env
 | --- | --- | --- |
 | 独立登录/当前身份/退出 | 已验证 | POST `/api/m2/auth/login`、GET `/api/m2/auth/me`、POST `/api/m2/auth/logout`；详见第4.1节 |
 | 申请资格/审批基础范围 | 已验证 | GET `/api/m2/eligibility`；返回本人申请权限及审批院系范围；尚不判断具体教室资格 |
-| 教室列表、详情、时段规则 | 未实现 | 待填写 |
+| 教室列表、详情、申请规则与条件校验 | 已验证 | GET `/api/m2/rooms`、`/rooms/{roomId}`、`/application-options`；POST `/rooms/{roomId}/check-application`；详见4.4节 |
 | M2内部时段冲突查询 | 未实现 | 待填写；说明只覆盖M2已批准申请，查询结果不能替代最终批准时的互斥检查 |
 | 提交申请 | 未实现 | 待填写；必须说明幂等方式与重复请求结果 |
 | 我的申请、详情和历史 | 未实现 | 待填写；必须说明状态枚举、分页和数据可见范围 |
@@ -272,19 +351,19 @@ python3 backend/m2-service/scripts/verify_identity.py --credentials-file .env
 
 ## 6. 给跨模块联动Agent：独立开发期间要留下什么
 
-下表持续登记实际进展。当前M2有service_metadata和4张本地身份表，没有申请/审批表、业务事件、占用适配器或联动任务。
+下表持续登记实际进展。当前M2有service_metadata、4张本地身份表和2张教室表，没有申请/审批表、业务事件、占用适配器或联动任务。
 
 | 必须留存的信息 | 后续M2开发时记录内容 | 当前情况 |
 | --- | --- | --- |
-| 稳定业务标识 | 申请ID的类型/生成方式、用户及教室ID来源、是否可变；本地教室与统一D2的映射方案 | userId为服务端本库VARCHAR(64)主键；开发账号使用m2-local-*；院系为dept-software；尚无申请/教室ID |
-| 数据与迁移 | 每张表、字段、索引/约束、Flyway版本、种子入口，哪些是开发数据 | V2增加m2_local_user、m2_local_permission、m2_local_approval_scope、m2_local_session；种子独立在LocalAccountSeeder，默认关闭 |
+| 稳定业务标识 | 申请ID的类型/生成方式、用户及教室ID来源、是否可变；本地教室与统一D2的映射方案 | userId为服务端本库VARCHAR(64)主键；开发账号使用m2-local-*；院系为dept-software；本地教室ID为m2-room-*；尚无申请ID |
+| 数据与迁移 | 每张表、字段、索引/约束、Flyway版本、种子入口，哪些是开发数据 | V2为4张身份表；V3为m2_room/m2_room_opening_window；LocalAccountSeeder/LocalRoomSeeder独立种子默认关闭 |
 | 时间约定 | 带偏移ISO8601、Asia/Shanghai业务日历、[start,end)；落实后的存储时区、精度与截止判定 | 仅有项目建议，M2业务尚未落实 |
 | 业务状态机 | 实际枚举、合法迁移、最终通过/驳回/撤销/超时的入口方法、事务边界和并发保护 | 尚无状态机 |
-| 可用性计算 | M2内部冲突如何判断、哪些限制未纳入；本地教室数据从哪里读取/替换 | 尚无实现 |
+| 可用性计算 | M2内部冲突如何判断、哪些限制未纳入；本地教室数据从哪里读取/替换 | RoomService.check判断本地静态条件，requireEligible供后续写操作复验；未检查任何预约/维修冲突；RoomCatalog可替换 |
 | 业务变化接入点 | 最终审批通过、驳回、主动撤销、超时撤销时的实际服务方法；记录谁、何时、为什么改变状态 | 尚无接入点；实现时避免把核心逻辑散落在Controller |
-| 外部能力替换位置 | 身份解析、空间查询、可用性/占用/释放等边界的实际类/接口；区分本地实现与真实远程实现 | security/IdentityProvider.authenticate是身份边界；LocalIdentityService是本地实现；CurrentUser是可信用户模型；其余边界尚无实现 |
+| 外部能力替换位置 | 身份解析、空间查询、可用性/占用/释放等边界的实际类/接口；区分本地实现与真实远程实现 | security/IdentityProvider.authenticate是身份边界；LocalIdentityService是本地实现；CurrentUser是可信用户模型；教室边界为room/RoomCatalog，实际实现LocalRoomCatalog；占用/释放边界尚无实现 |
 | 重复和并发行为 | 创建/决策/撤销幂等、审批与超时竞争、版本冲突的实际规则与测试 | 尚未实现 |
-| 验证与已知限制 | 单元/数据库测试入口、代表场景、真实/模拟边界、明确未覆盖的故障情况 | 本轮M2身份18项测试及真实HTTP验证通过，见第4.3节；申请/审批链路仍未实现 |
+| 验证与已知限制 | 单元/数据库测试入口、代表场景、真实/模拟边界、明确未覆盖的故障情况 | M2身份/教室共41项测试及真实HTTP通过，最新见第4.5节；申请/审批链路仍未实现 |
 
 后续集成必须注意：
 
@@ -313,3 +392,4 @@ python3 backend/m2-service/scripts/verify_identity.py --credentials-file .env
 | 2026-10-28 | 建立M2前端/集成双读者交接文档；按用户要求改为独立开发、后续另做联动；登记现有骨架与全部业务待办 | 本次仅文档；没有新增接口、表、状态机或适配器 |
 | 2026-10-28 | 调整10项功能及完成顺序：原M2-BE-10暂缓，新增M2-BE-11内部冲突控制；重写独立实施规划，原全量方案归档 | 当时全部业务待实现 |
 | 2026-10-28 | 完成M2-BE-01独立身份与权限，新增4个身份/资格接口、V2迁移、可选开发种子及行为验证 | 全后端24项、M2在H2与MySQL各18项通过；隔离网络和8090 HTTP通过；权限破坏验证有效；其余9项待实现 |
+| 2026-10-28 | 完成M2-BE-02本地教室与申请条件查询，新增4个接口、V3迁移、可选教室种子及23项测试 | 后端47项、M2在H2/MySQL各41项；真实HTTP、迁移和空档破坏验证通过；其余8项待实现 |

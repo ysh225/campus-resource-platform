@@ -1,6 +1,9 @@
 server:
   port: ${PORT:8083}
 spring:
+  jackson:
+    deserialization:
+      accept-float-as-int: false
   application:
     name: m2-service
   datasource:
@@ -22,6 +25,12 @@ campus:
   version: ${APP_VERSION:local}
   m1-url: ${M1_URL:http://localhost:8082}
   m2:
+    rooms:
+      seed-enabled: ${M2_ROOMS_SEED_ENABLED:false}
+      time-step-minutes: ${M2_ROOM_TIME_STEP_MINUTES:30}
+      min-lead-minutes: ${M2_ROOM_MIN_LEAD_MINUTES:60}
+      max-duration-minutes: ${M2_ROOM_MAX_DURATION_MINUTES:480}
+      max-advance-days: ${M2_ROOM_MAX_ADVANCE_DAYS:30}
     auth:
       session-ttl-seconds: ${M2_SESSION_TTL_SECONDS:3600}
       seed-enabled: ${M2_SEED_ENABLED:false}

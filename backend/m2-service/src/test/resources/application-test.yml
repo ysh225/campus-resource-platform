@@ -5,6 +5,12 @@ spring:
     password: ${M2_TEST_DB_PASSWORD:}
 campus:
   m2:
+    rooms:
+      seed-enabled: false
+      time-step-minutes: 30
+      min-lead-minutes: 60
+      max-duration-minutes: 480
+      max-advance-days: 30
     auth:
       seed-enabled: false
       session-ttl-seconds: 3600
