@@ -5,7 +5,7 @@
 - 来源：`https://github.com/ysh225/campus-resource-platform`，默认分支develop。
 - 基线提交：`e5edb282ae65c69dfcc6ffa6dd54ba8ffccf725f`。
 - 初始规划分支：`docs/m2-backend-plan`；后续功能点1在`feat/m2-local-identity`开发，提交及推送状态以Git记录为准。
-- 初始部署验收：全栈已启动，原后端7项测试及完整smoke通过。后续M2-BE-01已完成，当前全后端24项测试通过，M2在H2/真实MySQL各18项通过；更新后的身份接口、密码配置及验证记录见`backend/m2-service/AGENT.md`第4节。
+- 初始部署验收：全栈已启动，原后端7项测试及完整smoke通过。后续M2-BE-01已完成，当前功能点1、2均完成：全后端47项，M2在H2/真实MySQL各41项通过；身份/教室接口、配置及验证记录见`backend/m2-service/AGENT.md`第4节。
 
 ## 本地配置与操作
 
@@ -84,3 +84,9 @@ PASS: four services, real M2 -> M1 HTTP, login/revocation and four Flyway histor
 本次未单独运行前端单元测试；前端容器的pnpm冻结锁文件安装与Vite生产构建通过。开发登录页面为`http://127.0.0.1:8090/login`，仅使用仓库现有dev演示账号，不将它视为正式业务认证。M2入口目前显示占位说明，不能提交真实整室申请。
 
 容器使用Java21/Maven3.9.9、Node22.16.0/pnpm10.11.0，MySQL8.0.42。本地全栈验收只证明骨架可运行；业务申请/审批、正式认证及真实占用尚未实现。正式Dockerfile仍跳过后端测试；本地覆盖构建则执行verify，结果以上方实际记录为准。smoke与现有骨架测试均不能替代未来的业务测试。
+
+## 功能点2部署补充（2026-10-28）
+
+M2本地容器已更新到V3教室迁移，当前本机Compose覆盖开启M2_ROOMS_SEED_ENABLED，仅生成明确的开发教室。正式Compose/Dockerfile未修改。Docker Hub匿名令牌请求曾返回EOF，本机通过被忽略的`backend/.env.rooms.Dockerfile`复用已有JDK21/Maven依赖镜像离线构建，运行层继续使用同版本Java21基础环境；该本机覆盖不属于仓库交付文件。
+
+教室验证命令为`python3 backend/m2-service/scripts/verify_rooms.py --credentials-file .env`。脚本不创建申请；真实数据库测试使用独立的campus_m2_auth_test，空库重放使用campus_m2_rooms_fresh_test，均与campus_m2业务库隔离。临时隔离运行网络/容器在验证结束后清理，8090对应的本地M2保持运行。
