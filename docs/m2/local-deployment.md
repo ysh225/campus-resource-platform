@@ -5,7 +5,7 @@
 - 来源：`https://github.com/ysh225/campus-resource-platform`，默认分支develop。
 - 基线提交：`e5edb282ae65c69dfcc6ffa6dd54ba8ffccf725f`。
 - 初始规划分支：`docs/m2-backend-plan`；后续功能点1在`feat/m2-local-identity`开发，提交及推送状态以Git记录为准。
-- 初始部署验收：全栈已启动，原后端7项测试及完整smoke通过。后续M2-BE-01已完成，当前功能点1、2均完成：全后端47项，M2在H2/真实MySQL各41项通过；身份/教室接口、配置及验证记录见`backend/m2-service/AGENT.md`第4节。
+- 初始部署验收：全栈已启动，原后端7项测试及完整smoke通过。后续M2-BE-01已完成，当前顺序功能点1～4均完成：全后端78项，M2在H2/真实MySQL各72项通过；本轮已获用户授权提交推送，接口和验证记录见`backend/m2-service/AGENT.md`第4节。
 
 ## 本地配置与操作
 
@@ -90,3 +90,9 @@ PASS: four services, real M2 -> M1 HTTP, login/revocation and four Flyway histor
 M2本地容器已更新到V3教室迁移，当前本机Compose覆盖开启M2_ROOMS_SEED_ENABLED，仅生成明确的开发教室。正式Compose/Dockerfile未修改。Docker Hub匿名令牌请求曾返回EOF，本机通过被忽略的`backend/.env.rooms.Dockerfile`复用已有JDK21/Maven依赖镜像离线构建，运行层继续使用同版本Java21基础环境；该本机覆盖不属于仓库交付文件。
 
 教室验证命令为`python3 backend/m2-service/scripts/verify_rooms.py --credentials-file .env`。脚本不创建申请；真实数据库测试使用独立的campus_m2_auth_test，空库重放使用campus_m2_rooms_fresh_test，均与campus_m2业务库隔离。临时隔离运行网络/容器在验证结束后清理，8090对应的本地M2保持运行。
+
+## 顺序功能点3、4本地验收（2026-10-28）
+
+新增V4流程和申请结构，业务库V3升级V4与独立空库重放V1～V4通过。当前本机M2开启M2_WORKFLOW_SEED_ENABLED并通过本机环境提供M2_WORKFLOW_FINAL_APPROVER_PASSWORD，新增独立终审开发账号及两级流程；所有真实密码仍在被忽略、权限600的.env中。前端未修改。
+
+验证命令为`python3 backend/m2-service/scripts/verify_submission.py --credentials-file .env`，每次会保留一条用途带“[M2开发验证]”标记的本地测试申请。M2可以提交并返回完整待审批回执，尚无申请列表/详情或实际审批/撤销API。实现完成后曾保留本地改动，后续按用户授权提交推送到feat/m2-application-submission；具体状态以Git记录为准。
