@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    url: ${M2_TEST_DB_URL:jdbc:h2:mem:m2_identity;MODE=MySQL;DB_CLOSE_DELAY=-1}
+    username: ${M2_TEST_DB_USER:sa}
+    password: ${M2_TEST_DB_PASSWORD:}
+campus:
+  m2:
+    auth:
+      seed-enabled: false
+      session-ttl-seconds: 3600
