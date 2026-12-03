@@ -1,0 +1,115 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { ApiError, explain, hourLabel, outlets, post, request, type Booking, type CampusTime, type Outlet, type Room, type Seat } from '../api'
+
+const emit = defineEmits<{ booked: [] }>()
+const rooms = ref<Room[]>([])
+const campus = ref<CampusTime | null>(null)
+const date = ref('')
+const start = ref(8)
+const duration = ref(1)
+const roomId = ref('')
+const outlet = ref<Outlet | ''>('')
+const seats = ref<Seat[]>([])
+const selected = ref<Seat | null>(null)
+const setupError = ref('')
+const searchError = ref('')
+const bookingError = ref('')
+const loading = ref(false)
+const saving = ref(false)
+let revision = 0
+const end = computed(() => start.value + duration.value)
+const hours = Array.from({length: 24}, (_, i) => i)
+const groups = computed(() => rooms.value.map(room => ({
+  room, seats: seats.value.filter(seat => seat.roomId === room.id),
+})).filter(group => group.seats.length > 0))
+const nextDay = (day: string) => new Date(Date.parse(day + 'T12:00:00Z') + 86400000).toISOString().slice(0,10)
+
+async function prepare() {
+  setupError.value = ''
+  try {
+    const [clock, spaces] = await Promise.all([request<CampusTime>('/rooms/time'), request<Room[]>('/rooms')])
+    const earliest = Math.max(8, clock.hour + (clock.canBookCurrentHour ? 0 : 1))
+    date.value = earliest < 22 ? clock.date : nextDay(clock.date)
+    start.value = earliest < 22 ? earliest : 8
+    rooms.value = spaces
+    campus.value = clock
+  } catch (e) { setupError.value = explain(e) }
+}
+
+async function findSeats() {
+  const active = ++revision
+  selected.value = null
+  seats.value = []
+  searchError.value = ''
+  loading.value = false
+  if (!campus.value || !date.value) return
+  if (end.value > 24) { searchError.value = '请选择同一天内的时段。'; return }
+  loading.value = true
+  const q = new URLSearchParams({ date: date.value, startHour: String(start.value), endHour: String(end.value) })
+  if (roomId.value) q.set('roomId', roomId.value)
+  if (outlet.value) q.set('outlet', outlet.value)
+  try {
+    const result = await request<Seat[]>('/seats?' + q)
+    if (active === revision) seats.value = result
+  } catch (e) {
+    if (active === revision) searchError.value = explain(e)
+  } finally { if (active === revision) loading.value = false }
+}
+watch([campus, date, start, duration, roomId, outlet], () => { bookingError.value = ''; void findSeats() })
+
+async function reserve() {
+  if (!selected.value || saving.value) return
+  saving.value = true
+  bookingError.value = ''
+  try {
+    await post<Booking>('/reservations', { seatId: selected.value.id, date: date.value, startHour: start.value, endHour: end.value })
+    emit('booked')
+  } catch (e) {
+    bookingError.value = e instanceof ApiError ? explain(e) : '连接中断，请在“我的预约”中核对预约结果。'
+    if (e instanceof ApiError && e.status === 409) await findSeats()
+  } finally { saving.value = false }
+}
+onMounted(prepare)
+</script>
+<template>
+  <div class="page-title"><h1>座位预约</h1><span v-if="campus?.fixed" class="clock">演示时间　{{ campus.date }} {{ hourLabel(campus.hour).slice(0,3) }}{{ String(campus.minute).padStart(2, '0') }}</span></div>
+  <div v-if="setupError" class="panel state" role="alert">{{ setupError }} <button class="quiet" @click="prepare">重试</button></div>
+  <p v-else-if="!campus" role="status" class="state panel">正在读取教室…</p>
+  <div v-else class="workspace">
+    <aside class="panel filter-panel">
+      <h2>筛选条件</h2>
+      <fieldset class="filters" :disabled="saving">
+        <label>日期<input v-model="date" type="date" :min="campus.date" required /></label>
+        <div class="pair">
+          <label>开始时间<select v-model.number="start"><option v-for="hour in hours" :key="hour" :value="hour">{{ hourLabel(hour) }}</option></select></label>
+          <label>时长<select v-model.number="duration"><option v-for="h in campus.maxHours" :key="h" :value="h">{{ h }} 小时</option></select></label>
+        </div>
+        <label>教室<select v-model="roomId"><option value="">全部教室</option><option v-for="r in rooms" :key="r.id" :value="r.id">{{ r.name }}</option></select></label>
+        <label>插座<select v-model="outlet"><option value="">全部类型</option><option v-for="(text,k) in outlets" :key="k" :value="k">{{ text }}</option></select></label>
+      </fieldset>
+    </aside>
+    <section class="panel results">
+      <div class="section-head"><h2>可预约座位</h2><span v-if="!loading && !searchError && date">{{ seats.length }} 个</span></div>
+      <p v-if="loading" role="status" class="state">正在查找座位…</p>
+      <p v-else-if="searchError" role="alert" class="state">{{ searchError }} <button class="quiet" @click="findSeats">重试</button></p>
+      <p v-else-if="!date" class="state">请选择预约日期。</p>
+      <p v-else-if="!seats.length" class="state">当前条件下没有可预约座位，可更换时段或教室。</p>
+      <div v-for="g in groups" :key="g.room.id" class="room-group">
+        <h3>{{ g.room.name }}</h3>
+        <div class="seat-grid">
+          <button v-for="s in g.seats" :key="s.id" class="seat" :disabled="saving" :aria-pressed="selected?.id === s.id"
+            :aria-label="g.room.name + ' ' + s.label + ' ' + outlets[s.outlet]" @click="selected = s; bookingError = ''">
+            <strong>{{ s.label }}</strong><span>{{ outlets[s.outlet] }}</span>
+          </button>
+        </div>
+      </div>
+      <p v-if="bookingError" class="alert" role="alert">{{ bookingError }}</p>
+      <div v-if="seats.length" class="action-row">
+        <div v-if="selected" class="summary"><strong>{{ selected.roomName }} · {{ selected.label }}</strong><span>{{ date }}　{{ hourLabel(start) }}–{{ hourLabel(end) }}</span></div>
+        <span v-else class="muted">请选择座位</span>
+        <button class="primary" :disabled="!selected || saving" @click="reserve">{{ saving ? '预约中…' : '确认预约' }}</button>
+      </div>
+    </section>
+  </div>
+</template>
