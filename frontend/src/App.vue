@@ -8,6 +8,7 @@ import RoomDisplay from './components/RoomDisplay.vue'
 
 import CatalogManager from './components/CatalogManager.vue'
 import OperationsView from './components/OperationsView.vue'
+import AccessManager from './components/AccessManager.vue'
 import AuditView from './components/AuditView.vue'
 
 const user = ref<User | null>(null)
@@ -19,6 +20,7 @@ const tabs = computed(() => {
     {id:'display',label:'教室签到码',allow:permissions.includes('ROOM_MANAGE')},
     {id:'catalog',label:'教室与座位',allow:permissions.includes('ROOM_MANAGE')},
     {id:'operations',label:'预约运营',allow:permissions.includes('OPERATIONS_READ') || permissions.includes('SETTINGS_MANAGE')},
+    {id:'roles',label:'角色授权',allow:permissions.includes('AUTH_MANAGE')},
     {id:'audit',label:'操作审计',allow:permissions.includes('AUDIT_READ')},
   ].filter(item=>item.allow)
 })
@@ -83,6 +85,7 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
     <BookingHistory v-else-if="tab==='bookings'" />
     <CatalogManager v-else-if="tab==='catalog'" />
     <OperationsView v-else-if="tab==='operations'" :stats="user.permissions.includes('OPERATIONS_READ')" :settings="user.permissions.includes('SETTINGS_MANAGE')" />
+    <AccessManager v-else-if="tab==='roles'" />
     <AuditView v-else-if="tab==='audit'" />
     <p v-else class="state">当前账号尚未获得业务权限。</p>
   </main>
