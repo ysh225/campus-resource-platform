@@ -14,7 +14,10 @@ import org.springframework.web.server.ResponseStatusException;
 public class IdentityAccounts implements UserDetailsService {
     private final JdbcTemplate jdbc;
 
-    public IdentityAccounts(JdbcTemplate jdbc) {
+    private final AccessRules access;
+
+    public IdentityAccounts(JdbcTemplate jdbc, AccessRules access) {
+        this.access = access;
         this.jdbc = jdbc;
     }
 
@@ -37,7 +40,7 @@ public class IdentityAccounts implements UserDetailsService {
             return jdbc.queryForObject("""
                 SELECT username, display_name, department, role FROM identity_account WHERE username = ?
                 """, (rs, index) -> new AccountView(rs.getString("username"), rs.getString("display_name"),
-                    rs.getString("department"), rs.getString("role")), username);
+                    rs.getString("department"), rs.getString("role"), access.permissions(username)), username);
         } catch (EmptyResultDataAccessException ex) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请重新登录", ex);
         }
