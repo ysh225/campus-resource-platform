@@ -54,6 +54,8 @@ class SeatServiceTest {
     }
 
     @Autowired SeatService seats;
+    @Autowired SeatDeadlines deadlines;
+    @Autowired SeatMaintenance maintenance;
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired MovableClock clock;
@@ -171,6 +173,106 @@ class SeatServiceTest {
         denied(HttpStatus.BAD_REQUEST, () -> seats.checkIn("test-s1",b.id(),old));
         denied(HttpStatus.BAD_REQUEST, () -> seats.checkIn("test-s1",b.id(),other));
         assertEquals("CHECKED_IN",seats.checkIn("test-s1",b.id(),current).status());
+    }
+
+    @Test
+    void threeDeadlinesQueueOnceAndReleaseOnlyTheNoShow() {
+        var absent=seats.book("test-s1","test-cs-A",DAY,10,13);
+        var present=seats.book("test-s2","test-lib-A",DAY,10,13);
+        jdbc.update("INSERT INTO seat_room_manager VALUES ('test-lib','test-room') ON CONFLICT DO NOTHING");
+        var code=seats.displayCode("test-room","test-lib").code();
+        clock.moveTo(START.plusSeconds(44*60+59));
+        deadlines.processDue();
+        assertEquals(0,messageCount(absent));
+        clock.moveTo(START.plusSeconds(45*60));
+        deadlines.processDue(); deadlines.processDue();
+        assertEquals(1,messageCount(absent));
+        clock.moveTo(START.plusSeconds(60*60));
+        seats.checkIn("test-s2",present.id(),code);
+        clock.moveTo(START.plusSeconds(70*60));
+        deadlines.processDue();
+        assertEquals(2,messageCount(absent));
+        clock.moveTo(START.plusSeconds(75*60));
+        deadlines.processDue(); deadlines.processDue();
+        assertEquals(3,messageCount(absent));
+        assertEquals(1,messageCount(present));
+        assertEquals("MISSED",seats.history("test-s1").getFirst().status());
+        assertEquals("CHECKED_IN",seats.history("test-s2").getFirst().status());
+        denied(HttpStatus.CONFLICT,()->seats.checkIn("test-s1",absent.id(),"BAD"));
+        assertEquals("test-cs-A",seats.book("test-s1","test-cs-A",DAY,11,12).seatId());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM audit_event WHERE action='NO_SHOW' AND resource_id=?",Integer.class,absent.id().toString()));
+        jdbc.update("INSERT INTO access_grant(username,role_name,scope,scope_value) VALUES ('test-room','运营查看','ROOM','test-cs') ON CONFLICT DO NOTHING");
+        var counts=maintenance.stats("test-room",DAY,"test-cs").getFirst();
+        assertEquals(2,counts.reservations());
+        assertEquals(1,counts.violations());
+        assertEquals(0,counts.checkedIn());
+        denied(HttpStatus.FORBIDDEN,()->maintenance.stats("test-room",DAY,"test-lib"));
+    }
+
+    @Test
+    void checkInRacingDeadlineAtCutoffLeavesExactlyOneViolation() throws Exception {
+        var booking=seats.book("test-s1","test-cs-A",DAY,9,10);
+        var code=seats.displayCode("test-room","test-cs").code();
+        clock.moveTo(START.plusSeconds(15*60));
+        CyclicBarrier ready=new CyclicBarrier(2);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            var checkIn=pool.submit(()->{
+                ready.await(5,TimeUnit.SECONDS);
+                denied(HttpStatus.CONFLICT,()->seats.checkIn("test-s1",booking.id(),code));
+                return true;
+            });
+            var expiry=pool.submit(()->{
+                ready.await(5,TimeUnit.SECONDS);
+                return deadlines.processDue();
+            });
+            assertTrue(checkIn.get(10,TimeUnit.SECONDS));
+            assertTrue(expiry.get(10,TimeUnit.SECONDS)>=1);
+        }
+        deadlines.processDue();
+        assertEquals("MISSED",seats.history("test-s1").getFirst().status());
+        assertEquals(1,messageCount(booking));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM audit_event WHERE resource_id=? AND action='NO_SHOW'",
+            Integer.class,booking.id().toString()));
+    }
+
+    private int messageCount(SeatService.Reservation booking) {
+        return jdbc.queryForObject("SELECT count(*) FROM notification_outbox WHERE business_key LIKE ?",
+            Integer.class,"M1:"+booking.id()+":%");
+    }
+
+    @Test
+    void scopeManagedCatalogOpeningDaysAndBookingLimitTakeEffectOnDirectWrite() {
+        String id="catalog-"+java.util.UUID.randomUUID().toString().substring(0,8);
+        jdbc.update("INSERT INTO access_role(name) VALUES ('seat-suite-catalog') ON CONFLICT DO NOTHING");
+        jdbc.update("INSERT INTO access_role_permission VALUES ('seat-suite-catalog','ROOM_MANAGE') ON CONFLICT DO NOTHING");
+        jdbc.update("INSERT INTO access_grant(username,role_name,scope,scope_value) VALUES ('test-room','seat-suite-catalog','DEPARTMENT','CS') ON CONFLICT DO NOTHING");
+        jdbc.update("INSERT INTO access_grant(username,role_name,scope,scope_value) VALUES ('test-room','系统管理员','ALL','') ON CONFLICT DO NOTHING");
+        var room=new SeatMaintenance.Room(id,"系馆","CS",8,18,List.of(DAY.getDayOfWeek().getValue()),true,false);
+        maintenance.saveRoom("test-room",id,room,true);
+        maintenance.saveSeat("test-room",id,id+"-seat",new SeatMaintenance.Seat(id+"-seat","窗边","FIXED",true,false),true);
+        assertEquals(1,seats.search("test-s1",DAY,11,12,id,"FIXED").size());
+        assertTrue(seats.search("test-s1",DAY.plusDays(1),11,12,id,"FIXED").isEmpty());
+        denied(HttpStatus.CONFLICT,()->seats.book("test-s1",id+"-seat",DAY.plusDays(1),11,12));
+        denied(HttpStatus.FORBIDDEN,()->seats.book("test-art",id+"-seat",DAY,11,12));
+        denied(HttpStatus.FORBIDDEN,()->maintenance.catalog("test-s1",id));
+        int previous=seats.maxHours();
+        try {
+            maintenance.changeLimit("test-room",new SeatMaintenance.Settings(1));
+            denied(HttpStatus.BAD_REQUEST,()->seats.book("test-s1",id+"-seat",DAY,11,13));
+            var booked=seats.book("test-s1",id+"-seat",DAY,11,12);
+            denied(HttpStatus.CONFLICT,()->maintenance.retireSeat("test-room",id,id+"-seat"));
+            clock.moveTo(START.plusSeconds(4*3600));
+            maintenance.retireSeat("test-room",id,id+"-seat");
+            maintenance.retireRoom("test-room",id);
+            assertTrue(seats.rooms("test-s1").stream().noneMatch(r->r.id().equals(id)));
+            assertEquals(booked,seats.history("test-s1").stream().filter(b->b.id().equals(booked.id())).findFirst().orElseThrow());
+        } finally {
+            maintenance.changeLimit("test-room",new SeatMaintenance.Settings(previous));
+            jdbc.update("DELETE FROM seat_reservation WHERE seat_id=?",id+"-seat");
+            jdbc.update("DELETE FROM seat_catalog WHERE id=?",id+"-seat");
+            jdbc.update("DELETE FROM seat_room WHERE id=?",id);
+            jdbc.update("DELETE FROM access_grant WHERE username='test-room' AND role_name IN('seat-suite-catalog','系统管理员')");
+        }
     }
 
     private void denied(HttpStatus expected, Runnable operation) {

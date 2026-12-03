@@ -1,6 +1,8 @@
 package edu.campus.seat;
 
 import edu.campus.identity.IdentityAccounts;
+import edu.campus.identity.AccessRules;
+import edu.campus.audit.AuditLog;
 import java.security.SecureRandom;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -34,72 +36,73 @@ public class SeatService {
     record DoorCode(String roomId, String roomName, LocalDate date, String code) {}
     record CampusTime(LocalDate date, int hour, int minute, int maxHours, boolean fixed,
                       Instant now, boolean canBookCurrentHour) {}
+    private record Candidate(Seat seat, String department) {}
     private record Slot(Instant start, Instant end) {}
-    private record RoomLimits(int open, int close, String department, boolean enabled) {}
-    private record Claim(Instant start, Instant checkedInAt) {}
+    private record RoomLimits(String id, int open, int close, int weekdays, String department, boolean enabled) {}
+    private record Claim(Instant start, Instant checkedInAt, boolean missed) {}
 
     private static final Set<String> OUTLETS = Set.of("FIXED", "RAIL", "NONE");
     private static final String RESERVATIONS = """
         SELECT b.id, b.seat_id, r.id AS room_id, r.name AS room_name, s.label,
-               b.starts_at, b.ends_at, b.checked_in_at
+               b.starts_at, b.ends_at, b.checked_in_at, b.missed_at
         FROM seat_reservation b JOIN seat_catalog s ON s.id = b.seat_id
         JOIN seat_room r ON r.id = s.room_id
         """;
     private final JdbcTemplate jdbc;
     private final IdentityAccounts accounts;
     private final Clock clock;
-    private final int maxHours;
+    private final int defaultMaxHours;
+    private final AccessRules access;
+    private final AuditLog audit;
     private final boolean fixed;
     private final SecureRandom random = new SecureRandom();
 
     SeatService(JdbcTemplate jdbc, IdentityAccounts accounts, Clock clock,
                 @Value("${CAMPUS_SEAT_MAX_HOURS:4}") int maxHours,
-                Environment environment) {
+                Environment environment, AccessRules access, AuditLog audit) {
         if (maxHours < 1 || maxHours > 24) {
             throw new IllegalArgumentException("CAMPUS_SEAT_MAX_HOURS must be between 1 and 24");
         }
         this.jdbc = jdbc;
         this.accounts = accounts;
         this.clock = clock;
-        this.maxHours = maxHours;
+        this.defaultMaxHours = maxHours;
+        this.access = access;
+        this.audit = audit;
         this.fixed = environment.acceptsProfiles(Profiles.of("local"))
             && !environment.getProperty("CAMPUS_DEMO_INSTANT", "").isBlank();
     }
 
+    int maxHours() {
+        Integer value = jdbc.queryForObject("SELECT max_hours FROM seat_settings WHERE singleton", Integer.class);
+        return value == null ? defaultMaxHours : value;
+    }
+
     CampusTime time() {
         var now = clock.instant().atZone(CAMPUS_ZONE);
-        return new CampusTime(now.toLocalDate(), now.getHour(), now.getMinute(), maxHours, fixed,
+        return new CampusTime(now.toLocalDate(), now.getHour(), now.getMinute(), maxHours(), fixed,
             now.toInstant(), now.getMinute() == 0 && now.getSecond() == 0 && now.getNano() == 0);
     }
 
     List<Room> rooms(String user) {
         var account = accounts.requireAccount(user);
-        String condition;
-        Object parameter;
-        if ("STUDENT".equals(account.role())) {
-            condition = "(r.department IS NULL OR r.department = ?)";
-            parameter = account.department();
-        } else if ("ROOM_ADMIN".equals(account.role())) {
-            condition = "EXISTS (SELECT 1 FROM seat_room_manager m WHERE m.room_id=r.id AND m.username=?)";
-            parameter = user;
-        } else {
-            throw forbidden();
-        }
-        return jdbc.query("SELECT r.id, r.name, r.department FROM seat_room r WHERE r.enabled AND "
-                + condition + " ORDER BY r.name, r.id",
-            (rs, row) -> new Room(rs.getString("id"), rs.getString("name"), rs.getString("department")), parameter);
+        var rights = access.snapshot(user);
+        return jdbc.query("SELECT id, name, department FROM seat_room WHERE enabled AND NOT retired ORDER BY name,id",
+            (rs,n) -> new Room(rs.getString("id"),rs.getString("name"),rs.getString("department"))).stream()
+            .filter(r -> ((r.department == null || r.department.equals(account.department()))
+                    && rights.allows("SEAT_BOOK",r.id,r.department)) || rights.allows("ROOM_MANAGE",r.id,r.department)).toList();
     }
 
     private String studentDepartment(String user) {
-        var account = accounts.requireAccount(user);
-        if (!"STUDENT".equals(account.role())) throw forbidden();
-        return account.department();
+        if (!access.has(user,"SEAT_BOOK")) throw forbidden();
+        return accounts.requireAccount(user).department();
     }
 
     private Slot slot(LocalDate date, Integer start, Integer end) {
         if (date == null || start == null || end == null || start < 0 || end > 24 || end <= start) {
             throw bad("请选择有效的日期和整点起止时间");
         }
+        int maxHours = maxHours();
         if (end - start > maxHours) throw bad("单次最多预约 " + maxHours + " 小时");
         var day = date.atStartOfDay(CAMPUS_ZONE);
         var startAt = day.plusHours(start).toInstant();
@@ -111,36 +114,46 @@ public class SeatService {
         String dept = studentDepartment(user);
         Slot slot = slot(date, start, end);
         if (outlet != null && !OUTLETS.contains(outlet)) throw bad("插座类型无效");
+        var rights = access.snapshot(user);
         return jdbc.query("""
-            SELECT s.id, s.label, s.outlet, r.id AS room_id, r.name
+            SELECT s.id, s.label, s.outlet, r.id AS room_id, r.name, r.department
             FROM seat_catalog s JOIN seat_room r ON r.id=s.room_id
-            WHERE r.enabled AND s.enabled AND (r.department IS NULL OR r.department=?)
+            WHERE r.enabled AND s.enabled AND NOT r.retired AND NOT s.retired AND (r.weekdays & ?) <> 0 AND (r.department IS NULL OR r.department=?)
               AND r.open_hour<=? AND r.close_hour>=?
               AND (CAST(? AS text) IS NULL OR r.id=?) AND (CAST(? AS text) IS NULL OR s.outlet=?)
               AND NOT EXISTS (SELECT 1 FROM seat_reservation b
-                              WHERE b.seat_id=s.id AND b.starts_at<? AND b.ends_at>?)
+                              WHERE b.seat_id=s.id AND b.missed_at IS NULL AND b.starts_at<? AND b.ends_at>?)
             ORDER BY r.name, s.label, s.id
-            """, (rs,row) -> new Seat(rs.getString("id"), rs.getString("room_id"), rs.getString("name"),
-                                      rs.getString("label"), rs.getString("outlet")),
-            dept, start, end, roomId, roomId, outlet, outlet, Timestamp.from(slot.end), Timestamp.from(slot.start));
+            """, (rs,row) -> new Candidate(new Seat(rs.getString("id"), rs.getString("room_id"), rs.getString("name"),
+                                      rs.getString("label"), rs.getString("outlet")),rs.getString("department")),
+            (1 << (date.getDayOfWeek().getValue()-1)), dept, start, end, roomId, roomId, outlet, outlet, Timestamp.from(slot.end), Timestamp.from(slot.start))
+            .stream().filter(row -> rights.allows("SEAT_BOOK",row.seat.roomId,row.department))
+            .map(Candidate::seat).toList();
     }
 
     @Transactional
     public Reservation book(String user, String seatId, LocalDate date, Integer start, Integer end) {
         String dept = studentDepartment(user);
         if (seatId == null || seatId.isBlank()) throw bad("请选择座位");
+        // The room row also serializes changes to its seats. Read the catalog in a fresh
+        // statement after acquiring the lock, including when a concurrent edit just committed.
+        var locked = jdbc.queryForList("""
+            SELECT r.id FROM seat_room r JOIN seat_catalog s ON s.room_id=r.id WHERE s.id=? FOR UPDATE OF r
+            """,String.class,seatId);
+        if (locked.isEmpty()) throw missing();
         var rows = jdbc.query("""
-            SELECT r.open_hour, r.close_hour, r.department, (r.enabled AND s.enabled) AS enabled
-            FROM seat_room r JOIN seat_catalog s ON s.room_id=r.id WHERE s.id=? FOR UPDATE OF r
-            """, (rs,n) -> new RoomLimits(rs.getInt("open_hour"),rs.getInt("close_hour"),
+            SELECT r.id, r.open_hour, r.close_hour, r.weekdays, r.department, (r.enabled AND s.enabled AND NOT r.retired AND NOT s.retired) AS enabled
+            FROM seat_room r JOIN seat_catalog s ON s.room_id=r.id WHERE s.id=?
+            """, (rs,n) -> new RoomLimits(rs.getString("id"),rs.getInt("open_hour"),rs.getInt("close_hour"),rs.getInt("weekdays"),
                                           rs.getString("department"),rs.getBoolean("enabled")), seatId);
         if (rows.isEmpty()) throw missing();
         var room = rows.getFirst();
+        access.require(user,"SEAT_BOOK",room.id,room.department);
         if (room.department != null && !room.department.equals(dept)) throw forbidden();
         Slot window = slot(date, start, end);
-        if (!room.enabled || start < room.open || end > room.close) throw conflict("座位已停用或所选时段未开放");
+        if (!room.enabled || (room.weekdays & (1 << (date.getDayOfWeek().getValue()-1))) == 0 || start < room.open || end > room.close) throw conflict("座位已停用或所选时段未开放");
         Boolean occupied = jdbc.queryForObject("""
-            SELECT EXISTS (SELECT 1 FROM seat_reservation WHERE seat_id=? AND starts_at<? AND ends_at>?)
+            SELECT EXISTS (SELECT 1 FROM seat_reservation WHERE seat_id=? AND missed_at IS NULL AND starts_at<? AND ends_at>?)
             """, Boolean.class, seatId, Timestamp.from(window.end), Timestamp.from(window.start));
         if (Boolean.TRUE.equals(occupied)) throw conflict("该座位在所选时段已有预约");
         UUID id = UUID.randomUUID();
@@ -148,6 +161,7 @@ public class SeatService {
             INSERT INTO seat_reservation(id, seat_id, username, starts_at, ends_at, created_at)
             VALUES (?,?,?,?,?,?)
             """, id, seatId, user, Timestamp.from(window.start), Timestamp.from(window.end), Timestamp.from(clock.instant()));
+        audit.record(user,"BOOK","M1",id.toString(),seatId + " " + date + " " + start + "–" + end);
         return reservation(id);
     }
 
@@ -167,25 +181,25 @@ public class SeatService {
         return new Reservation(rs.getObject("id",UUID.class), rs.getString("seat_id"), rs.getString("room_id"),
             rs.getString("room_name"), rs.getString("label"), start.toLocalDate(), start.getHour(),
             end.toLocalDate().equals(start.toLocalDate()) ? end.getHour() : 24,
-            rs.getTimestamp("checked_in_at") == null ? "RESERVED" : "CHECKED_IN");
+            rs.getTimestamp("missed_at") != null ? "MISSED" : rs.getTimestamp("checked_in_at") == null ? "RESERVED" : "CHECKED_IN");
     }
 
     @Transactional
     public DoorCode displayCode(String user, String roomId) {
-        if (!"ROOM_ADMIN".equals(accounts.requireAccount(user).role())) throw forbidden();
-        List<String> names = jdbc.queryForList("""
-            SELECT r.name FROM seat_room r JOIN seat_room_manager m ON m.room_id=r.id
-            WHERE r.id=? AND r.enabled AND m.username=? FOR UPDATE OF r
-            """, String.class, roomId, user);
-        if (names.isEmpty()) throw forbidden();
+        List<Room> rooms = jdbc.query("""
+            SELECT id,name,department FROM seat_room WHERE id=? AND enabled AND NOT retired FOR UPDATE
+            """, (rs,n) -> new Room(rs.getString(1),rs.getString(2),rs.getString(3)), roomId);
+        if (rooms.isEmpty()) throw forbidden();
+        Room room = rooms.getFirst();
+        access.require(user,"ROOM_MANAGE",room.id,room.department);
         LocalDate day = clock.instant().atZone(CAMPUS_ZONE).toLocalDate();
         while (true) {
             var existing = jdbc.queryForList("SELECT code FROM seat_room_code WHERE room_id=? AND day=?",
                 String.class, roomId, day);
-            if (!existing.isEmpty()) return new DoorCode(roomId,names.getFirst(),day,existing.getFirst());
+            if (!existing.isEmpty()) return new DoorCode(roomId,room.name,day,existing.getFirst());
             String code = "%08X".formatted(random.nextInt());
             if (jdbc.update("INSERT INTO seat_room_code(room_id,day,code) VALUES (?,?,?) ON CONFLICT DO NOTHING",
-                    roomId,day,code) == 1) return new DoorCode(roomId,names.getFirst(),day,code);
+                    roomId,day,code) == 1) return new DoorCode(roomId,room.name,day,code);
         }
     }
 
@@ -198,12 +212,13 @@ public class SeatService {
             """,String.class,id,user);
         if (rooms.isEmpty()) throw missing();
         Claim claim = jdbc.queryForObject("""
-            SELECT starts_at,checked_in_at FROM seat_reservation WHERE id=? AND username=? FOR UPDATE
+            SELECT starts_at,checked_in_at,missed_at FROM seat_reservation WHERE id=? AND username=? FOR UPDATE
             """, (rs,n) -> {
                 Timestamp checked = rs.getTimestamp("checked_in_at");
                 return new Claim(rs.getTimestamp("starts_at").toInstant(),
-                    checked == null ? null : checked.toInstant());
+                    checked == null ? null : checked.toInstant(), rs.getTimestamp("missed_at") != null);
             },id,user);
+        if (claim.missed) throw conflict("该预约已因未签到释放");
         if (claim.checkedInAt != null) return reservation(id);
         Instant now = clock.instant();
         if (now.isBefore(claim.start)) throw conflict("签到时间未到");
@@ -214,6 +229,7 @@ public class SeatService {
             """, Boolean.class,rooms.getFirst(), now.atZone(CAMPUS_ZONE).toLocalDate(), code.strip().toUpperCase(java.util.Locale.ROOT));
         if (!Boolean.TRUE.equals(matches)) throw bad("签到码有误，请核对当前教室屏幕");
         jdbc.update("UPDATE seat_reservation SET checked_in_at=? WHERE id=?",Timestamp.from(now),id);
+        audit.record(user,"CHECK_IN","M1",id.toString(),rooms.getFirst());
         return reservation(id);
     }
 
