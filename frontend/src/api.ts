@@ -1,10 +1,10 @@
-export type User = { username: string; displayName: string; department: string; role: 'STUDENT' | 'ROOM_ADMIN' }
+export type User = { username: string; displayName: string; department: string; role: string; permissions: string[] }
 export type Room = { id: string; name: string; department: string | null }
 export type Outlet = 'FIXED' | 'RAIL' | 'NONE'
 export type Seat = { id: string; roomId: string; roomName: string; label: string; outlet: Outlet }
 export type Booking = {
   id: string; seatId: string; roomId: string; roomName: string; seatLabel: string
-  date: string; startHour: number; endHour: number; status: 'RESERVED' | 'CHECKED_IN'
+  date: string; startHour: number; endHour: number; status: 'RESERVED' | 'CHECKED_IN' | 'MISSED'
 }
 export type CampusTime = { now: string; date: string; hour: number; minute: number; maxHours: number; fixed: boolean; canBookCurrentHour: boolean }
 export type DailyCode = { roomId: string; roomName: string; date: string; code: string }
@@ -35,22 +35,32 @@ export async function request<T>(path: string): Promise<T> {
   return (await send(path)).json()
 }
 
-async function sendPost(path: string, payload?: object | URLSearchParams): Promise<Response> {
+async function sendChange(path: string, method: 'POST' | 'PUT' | 'DELETE', payload?: object | URLSearchParams): Promise<Response> {
   const csrf = await request<{ headerName: string; token: string }>('/csrf')
   const headers: Record<string, string> = { [csrf.headerName]: csrf.token }
   const form = payload instanceof URLSearchParams
   if (payload && !form) headers['Content-Type'] = 'application/json'
-  return send(path, { method: 'POST', headers, body: form ? payload : JSON.stringify(payload) })
+  return send(path, { method, headers, body: form ? payload : JSON.stringify(payload) })
 }
 
 export async function post<T>(path: string, payload: object | URLSearchParams): Promise<T> {
-  return (await sendPost(path, payload)).json()
+  return (await sendChange(path, 'POST', payload)).json()
 }
 
 export async function endSession() {
-  await sendPost('/logout')
+  await sendChange('/logout', 'POST')
 }
 
 export function explain(error: unknown) {
   return error instanceof ApiError ? error.message : '连接失败，请检查网络后重试。'
+}
+
+export async function change(path: string, method: 'POST' | 'PUT' | 'DELETE', payload?: object) {
+  await sendChange(path, method, payload)
+}
+export function campusDate(now = new Date()) {
+  return new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit'}).format(now)
+}
+export function campusTimestamp(value: string) {
+  return new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', dateStyle:'short', timeStyle:'short', hour12:false}).format(new Date(value))
 }

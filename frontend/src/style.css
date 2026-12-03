@@ -100,3 +100,25 @@ input::placeholder { color: #738277; }
   .booking { padding: 16px; }
   .booking-top { align-items: start; }
 }
+/* Management forms */
+.tabs { flex-wrap: wrap; gap: 0 22px; }
+.toolbar,.actions,.row-tools { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+.toolbar { margin:0 0 18px; }
+.toolbar label { min-width:150px; }
+.editor { display:grid; gap:16px; padding:clamp(16px,3vw,30px); margin:0 0 16px; }
+.editor .feedback,.editor .alert { margin:0; }
+.form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); gap:14px; }
+.choices { border:1px solid var(--line); border-radius:8px; display:flex; flex-wrap:wrap; gap:12px; padding:12px; margin:0; }
+.choices legend { font-size:.88rem; }
+.choice { display:inline-flex; align-items:center; gap:6px; font-weight:400; }
+.choice input { width:18px; min-height:18px; accent-color:var(--green); margin:0; }
+.field-help,.data-note { color:var(--muted); font-size:.88rem; line-height:1.55; }
+.data-scroll { overflow-x:auto; }
+.data-table { width:100%; border-collapse:collapse; text-align:left; }
+.data-table th,.data-table td { padding:10px 9px; border-bottom:1px solid var(--line); white-space:nowrap; }
+.data-table th { color:var(--muted); font-size:.85rem; }
+.data-table td { font-size:.92rem; }
+.data-table td.wrap { white-space:normal; overflow-wrap:anywhere; }
+.danger { color:#9a3826; }
+.small-title { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.field-input { font:inherit; resize:vertical; min-height:80px; padding:10px; border:1px solid #b8c6bb; border-radius:7px; width:100%; }

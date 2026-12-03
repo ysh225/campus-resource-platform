@@ -26,7 +26,7 @@ async function loadRooms() {
   error.value = ''
   loading.value = true
   try {
-    rooms.value = await request<Room[]>('/rooms')
+    rooms.value = (await request<(Room & {enabled:boolean;retired:boolean})[]>('/manage/rooms')).filter(r=>r.enabled && !r.retired)
     roomId.value = rooms.value[0]?.id || ''
     if (!roomId.value) loading.value = false
   } catch (e) { error.value = explain(e); loading.value = false }

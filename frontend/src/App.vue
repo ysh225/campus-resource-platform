@@ -1,13 +1,26 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, endSession, explain, request, type User } from './api'
 import LoginView from './components/LoginView.vue'
 import SeatSearch from './components/SeatSearch.vue'
 import BookingHistory from './components/BookingHistory.vue'
 import RoomDisplay from './components/RoomDisplay.vue'
 
+import CatalogManager from './components/CatalogManager.vue'
+import OperationsView from './components/OperationsView.vue'
+
 const user = ref<User | null>(null)
-const tab = ref<'seats' | 'bookings'>('seats')
+const tabs = computed(() => {
+  const permissions=user.value?.permissions??[]
+  return [
+    {id:'seats',label:'座位预约',allow:permissions.includes('SEAT_BOOK')},
+    {id:'bookings',label:'我的预约',allow:permissions.includes('SEAT_BOOK')},
+    {id:'display',label:'教室签到码',allow:permissions.includes('ROOM_MANAGE')},
+    {id:'catalog',label:'教室与座位',allow:permissions.includes('ROOM_MANAGE')},
+    {id:'operations',label:'预约运营',allow:permissions.includes('OPERATIONS_READ') || permissions.includes('SETTINGS_MANAGE')},
+  ].filter(item=>item.allow)
+})
+const tab = ref('')
 const loading = ref(true)
 const loadError = ref('')
 const sessionMessage = ref('')
@@ -17,7 +30,7 @@ function setUser(value: User | null) {
   user.value = value
   notice.value = ''
   sessionMessage.value = ''
-  tab.value = 'seats'
+  tab.value = tabs.value[0]?.id || ''
 }
 async function restore() {
   loading.value = true
@@ -42,7 +55,7 @@ function booked() {
   tab.value = 'bookings'
   notice.value = '预约成功'
 }
-function navigate(to: 'seats' | 'bookings') {
+function navigate(to: string) {
   tab.value = to
   notice.value = ''
 }
@@ -59,13 +72,15 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
   <main v-if="loading || loadError" class="shell"><div class="panel state" role="status">{{ loading ? '正在连接…' : loadError }}<button v-if="loadError" class="quiet" @click="restore">重试</button></div></main>
   <LoginView v-else-if="!user" :session-message="sessionMessage" @signed-in="setUser" />
   <main v-else class="shell">
-    <nav v-if="user.role === 'STUDENT'" class="tabs" aria-label="座位服务">
-      <button :aria-current="tab === 'seats' ? 'page' : undefined" @click="navigate('seats')">座位预约</button>
-      <button :aria-current="tab === 'bookings' ? 'page' : undefined" @click="navigate('bookings')">我的预约</button>
+    <nav v-if="tabs.length" class="tabs" aria-label="工作台导航">
+      <button v-for="item in tabs" :key="item.id" :aria-current="tab === item.id ? 'page' : undefined" @click="navigate(item.id)">{{item.label}}</button>
     </nav>
     <p v-if="notice" class="feedback" role="status">{{ notice }}</p>
-    <RoomDisplay v-if="user.role === 'ROOM_ADMIN'" />
-    <SeatSearch v-else-if="tab === 'seats'" @booked="booked" />
-    <BookingHistory v-else />
+    <RoomDisplay v-if="tab==='display'" />
+    <SeatSearch v-else-if="tab==='seats'" @booked="booked" />
+    <BookingHistory v-else-if="tab==='bookings'" />
+    <CatalogManager v-else-if="tab==='catalog'" />
+    <OperationsView v-else-if="tab==='operations'" :stats="user.permissions.includes('OPERATIONS_READ')" :settings="user.permissions.includes('SETTINGS_MANAGE')" />
+    <p v-else class="state">当前账号尚未获得业务权限。</p>
   </main>
 </template>
