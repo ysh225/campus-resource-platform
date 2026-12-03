@@ -15,15 +15,16 @@ class BrowserSession:
         self.client = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.csrf_headers = {}
 
-    def call(self, path, *, body=None, form=False, status=200):
+    def call(self, path, *, body=None, form=False, status=200, method=None):
         headers = {}
         data = None
-        if body is not None:
+        if body is not None or method in {"PUT", "PATCH", "DELETE"}:
             headers.update(self.csrf_headers)
+        if body is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
             data = (urlencode(body) if form else json.dumps(body)).encode()
         try:
-            response = self.client.open(Request(base + path, data=data, headers=headers), timeout=10)
+            response = self.client.open(Request(base + path, data=data, headers=headers, method=method), timeout=10)
         except HTTPError as error:
             response = error
         with response:

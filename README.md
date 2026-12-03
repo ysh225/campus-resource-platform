@@ -1,6 +1,6 @@
 # 校园资源服务平台
 
-初版提供浏览器中的查座、预约和签到。学生通过时段、教室和插座筛选座位；教室管理员在另一个会话中显示当日签到码。学校时区为 Asia/Shanghai。
+学生可以查座、预约、签到和复用预约历史。教室管理员维护空间与座位，运营人员按日期和教室查看预约、签到和违约数据。学校时区为 Asia/Shanghai。
 
 ## 本地启动
 
@@ -12,7 +12,7 @@ cp .env.example .env
 docker compose up --build --wait
 ```
 
-打开 <http://localhost:18170>。开发账号使用上面的演示密码，`student1` 和 `student2` 是学生，`admin` 是教室管理员。本地模式在空库运行 Flyway，然后加入两间教室和 18 个座位。单次预约默认最多 4 小时，可用 `CAMPUS_SEAT_MAX_HOURS` 设置。已存在的账号保留原密码，重启复用已有数据；`docker compose stop` 暂停服务。
+打开 <http://localhost:18170>。开发账号使用上面的演示密码，`student1` 和 `student2` 是学生，`admin` 是教室管理员。本地模式在空库运行 Flyway，然后加入两间教室和 18 个座位。单次预约默认最多 4 小时。`CAMPUS_SEAT_MAX_HOURS` 提供初始值，系统管理员保存的在线设置优先生效。已存在的账号保留原密码，重启复用已有数据；`docker compose stop` 暂停服务。
 
 **演示一次签到。** 启动前可在 `.env` 中设置 `CAMPUS_DEMO_INSTANT=2026-12-07T01:00:00Z`，让本地演示停在北京时间 09:00。学生选择 12 月 7 日 09:00–10:00 并确认预约。在另一个浏览器会话中用管理员账号选择同一教室，将屏幕上的码录入学生的预约。刷新后可在本人记录查看签到状态。将该变量留空、重新运行 `docker compose up -d` 可使用实际时间，此时请预订未来的整点，并在开始后 15 分钟内签到。
 
@@ -20,8 +20,25 @@ docker compose up --build --wait
 
 - **后端**使用 Java 21、Maven 3.9 与 PostgreSQL 16。先准备独立、可写的测试数据库并导出 `CAMPUS_TEST_DB_URL`（JDBC URL）、`CAMPUS_TEST_DB_USER`、`CAMPUS_TEST_DB_PASSWORD`，再运行 `mvn -B -f backend/pom.xml verify`。测试向该库写入验证数据。
 - **前端**在 `frontend` 目录使用 Node.js 22，执行 `npm ci` 和 `npm run build`。本地开发可运行 `npm run dev`，通过 Vite 代理访问后端。
-- **整栈检查**在一次性数据卷上使用上述固定演示时间启动，导出 `CAMPUS_DEMO_PASSWORD`（端口变更时同时导出 `CAMPUS_WEB_PORT`），再运行 `python3 scripts/smoke.py`。检查将创建一条预约并签到。
+- **整栈检查**在一次性数据卷上使用上述固定演示时间启动，导出 `CAMPUS_DEMO_PASSWORD`（端口变更时同时导出 `CAMPUS_WEB_PORT`），再运行 `python3 scripts/smoke.py`。检查将创建一条预约并签到。随后运行 `python3 scripts/smoke-operations.py` 验证目录维护、授权撤销、运营统计与审计。
 - **接口健康状态**见 <http://localhost:18170/health>。后端正常配置使用安全会话 Cookie，本地 Compose 选择 `local` 配置并绑定回环地址，供开发与验收使用。
+
+## 座位运营和提醒
+
+| 登录账号 | 可以现场验证的操作 |
+| --- | --- |
+| `student1`、`student2` | 查座、签到、查看违约记录，从历史记录选择同一座位和新时段再次预约 |
+| `admin` | 查看所辖教室签到码，维护所辖教室的开放日和座位 |
+| `ops` | 查看授权范围内教室的预约、签到、取消及违约统计 |
+| `sysadmin` | 管理空间和预约时长，创建角色，按全校、院系或教室授权与撤销，查询业务审计 |
+
+在测试邮箱 <http://localhost:18172> 查看寄给 `账号@campus.test` 的邮件，可通过 `CAMPUS_MAILBOX_PORT` 修改端口。后台在预约开始前 15 分钟发出提醒，开始后 10 分钟仍未签到再提醒，满 15 分钟释放座位、通知预约人并记一次违约。固定演示时钟会停在设定时刻，验证这些节点时可调整 `CAMPUS_DEMO_INSTANT` 后运行 `docker compose up -d --wait`，或使用独立测试库运行时间边界测试。
+
+业务数据与待发邮件一起提交；投递记录保存在 `notification_outbox`，可按 `business_key` 和用户名查找。SMTP 失败会退避重试，连续失败 8 次转为 `FAILED`。SMTP 接收成功后若发送进程中断，可能再次投递同一封邮件。开发环境使用 Mailpit；实际邮件服务可通过应用环境变量 `CAMPUS_SMTP_HOST/PORT/USER/PASSWORD/AUTH/TLS` 和 `CAMPUS_MAIL_FROM` 配置，收件地址由 `notification_contact` 维护。
+
+## 共享测试环境
+
+在配备 Docker Compose v2 和 Python 3 的测试主机上，为本项目准备独立的配置文件、端口和数据库卷。使用 `python3 scripts/deploy-test.py --env-file /path/to/test.env --revision <版本标识>` 部署。脚本串行执行部署，通过网关健康检查后在配置目录写入 `deployment.json`。GitHub 的 `campus-test` 环境使用带 `campus-test` 标签的自托管 runner，变量 `CAMPUS_SHARED_TEST_ENABLED=true` 和 `CAMPUS_TEST_ENV_FILE` 指向的配置文件就绪后，develop 的推送通过构建与整栈检查即触发部署。
 
 ## 项目资料
 

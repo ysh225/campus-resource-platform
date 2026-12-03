@@ -22,3 +22,4 @@ test-results/
 *.log
 *.tsbuildinfo
 .vite/
+__pycache__/
