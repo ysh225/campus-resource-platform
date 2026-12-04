@@ -35,6 +35,9 @@ class LocalStaff implements ApplicationRunner {
         add("deptreview", "院系审批人", "院系审批", "DEPARTMENT", "CS");
         add("venuereview", "场地审批人", "场地审批", "ALL", "");
         add("sysadmin", "系统管理员", "系统管理员", "ALL", "");
+        add("dispatcher", "物业调度员", "物业调度", "ALL", "");
+        add("tech1", "维修员一", "维修人员", "ALL", "");
+        add("tech2", "维修员二", "维修人员", "ALL", "");
         add("ops", "运营人员", "运营查看", "ALL", "");
     }
 

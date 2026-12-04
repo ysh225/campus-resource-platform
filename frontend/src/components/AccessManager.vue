@@ -4,7 +4,7 @@ import {change,explain,request} from '../api'
 
 type Assignment={id:number;username:string;role:string;scope:string;scopeValue:string|null}
 type Catalog={permissions:string[];roles:{name:string;permissions:string[]}[];accounts:{username:string;displayName:string;department:string}[];grants:Assignment[]}
-const labels: Record<string,string>={SEAT_BOOK:'个人座位预约',ROOM_MANAGE:'教室与座位管理',OPERATIONS_READ:'运营统计',SETTINGS_MANAGE:'预约配置',AUTH_MANAGE:'角色授权',ROOM_APPLY:'教室申请',DEPT_APPROVE:'院系初审',VENUE_APPROVE:'场地终审',AUDIT_READ:'操作审计'}
+const labels: Record<string,string>={SEAT_BOOK:'个人座位预约',ROOM_MANAGE:'教室与座位管理',OPERATIONS_READ:'运营统计',SETTINGS_MANAGE:'预约配置',AUTH_MANAGE:'角色授权',ROOM_APPLY:'教室申请',DEPT_APPROVE:'院系初审',VENUE_APPROVE:'场地终审',AUDIT_READ:'操作审计',REPAIR_DISPATCH:'物业派单',REPAIR_WORK:'维修处理'}
 const scopes:Record<string,string>={ALL:'全校',DEPARTMENT:'指定院系',ROOM:'指定教室'}
 const catalog=ref<Catalog>(), name=ref(''), permissions=ref<string[]>([])
 const username=ref(''), role=ref(''), scope=ref('DEPARTMENT'), value=ref(''), filterUser=ref('')

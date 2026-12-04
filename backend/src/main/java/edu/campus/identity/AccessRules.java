@@ -19,7 +19,9 @@ public class AccessRules {
                     "ROOM_APPLY",
                     "DEPT_APPROVE",
                     "VENUE_APPROVE",
-                    "AUDIT_READ");
+                    "AUDIT_READ",
+                    "REPAIR_DISPATCH",
+                    "REPAIR_WORK");
 
     private record Grant(String permission, String scope, String value) {
         boolean covers(String room, String department) {
@@ -41,16 +43,22 @@ public class AccessRules {
     private List<Grant> grants(String user) {
         return jdbc.query(
                 """
-SELECT p.permission,g.scope,g.scope_value FROM access_grant g
-  JOIN access_role_permission p ON p.role_name=g.role_name WHERE g.username=?
-UNION ALL SELECT 'SEAT_BOOK','ALL','' FROM identity_account WHERE username=? AND role='STUDENT'
-UNION ALL SELECT 'ROOM_MANAGE','ROOM',m.room_id FROM seat_room_manager m
-  JOIN identity_account a USING (username) WHERE a.username=? AND a.role='ROOM_ADMIN'
-""",
+                SELECT permission, scope, scope_value FROM identity_effective_permission WHERE username=?
+                """,
                 (rs, n) -> new Grant(rs.getString(1), rs.getString(2), rs.getString(3)),
-                user,
-                user,
                 user);
+    }
+
+    /** Accounts authorized to act on this room, including users with overlapping grants. */
+    public List<String> usersWith(String permission, String room, String department) {
+        return jdbc.queryForList(
+                """
+                SELECT DISTINCT username FROM identity_effective_permission
+                WHERE permission=? AND (scope='ALL' OR (scope='ROOM' AND scope_value=?)
+                       OR (scope='DEPARTMENT' AND scope_value=?))
+                ORDER BY username
+                """,
+                String.class, permission, room, department);
     }
 
     /** Permission snapshot used to check a list consistently within a single request. */
