@@ -11,6 +11,7 @@ import OperationsView from './components/OperationsView.vue'
 import AccessManager from './components/AccessManager.vue'
 import AuditView from './components/AuditView.vue'
 import RoomApplications from './components/RoomApplications.vue'
+import RepairDesk from './components/RepairDesk.vue'
 
 const user = ref<User | null>(null)
 const tabs = computed(() => {
@@ -24,6 +25,7 @@ const tabs = computed(() => {
     {id:'applications',label:'整教室预约',allow:['ROOM_APPLY','DEPT_APPROVE','VENUE_APPROVE'].some(p=>permissions.includes(p))},
     {id:'roles',label:'角色授权',allow:permissions.includes('AUTH_MANAGE')},
     {id:'audit',label:'操作审计',allow:permissions.includes('AUDIT_READ')},
+    {id:'repairs',label:'物业报修',allow:true},
   ].filter(item=>item.allow)
 })
 const tab = ref('')
@@ -90,6 +92,6 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
     <RoomApplications v-else-if="tab==='applications'" :user="user" />
     <AccessManager v-else-if="tab==='roles'" />
     <AuditView v-else-if="tab==='audit'" />
-    <p v-else class="state">当前账号尚未获得业务权限。</p>
+    <RepairDesk v-else-if="tab==='repairs'" :user="user" />
   </main>
 </template>
