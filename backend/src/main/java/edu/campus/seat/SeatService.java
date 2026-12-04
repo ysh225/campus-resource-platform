@@ -8,7 +8,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
@@ -32,19 +31,19 @@ public class SeatService {
     record Room(String id, String name, String department) {}
     record Seat(String id, String roomId, String roomName, String label, String outlet) {}
     record Reservation(UUID id, String seatId, String roomId, String roomName, String seatLabel,
-                       LocalDate date, int startHour, int endHour, String status) {}
+                       LocalDate date, int startHour, int endHour, String status, UUID repairTicket, String cancelReason) {}
     record DoorCode(String roomId, String roomName, LocalDate date, String code) {}
     record CampusTime(LocalDate date, int hour, int minute, int maxHours, boolean fixed,
                       Instant now, boolean canBookCurrentHour) {}
     private record Candidate(Seat seat, String department) {}
     private record Slot(Instant start, Instant end) {}
     private record RoomLimits(String id, int open, int close, int weekdays, String department, boolean enabled) {}
-    private record Claim(Instant start, Instant checkedInAt, boolean missed) {}
+    private record Claim(Instant start, Instant checkedInAt, boolean missed, boolean repairCancelled) {}
 
     private static final Set<String> OUTLETS = Set.of("FIXED", "RAIL", "NONE");
     private static final String RESERVATIONS = """
         SELECT b.id, b.seat_id, r.id AS room_id, r.name AS room_name, s.label,
-               b.starts_at, b.ends_at, b.checked_in_at, b.missed_at
+               b.starts_at, b.ends_at, b.checked_in_at, b.missed_at, b.repair_ticket
         FROM seat_reservation b JOIN seat_catalog s ON s.id = b.seat_id
         JOIN seat_room r ON r.id = s.room_id
         """;
@@ -124,7 +123,9 @@ public class SeatService {
               AND r.open_hour<=? AND r.close_hour>=?
               AND (CAST(? AS text) IS NULL OR r.id=?) AND (CAST(? AS text) IS NULL OR s.outlet=?)
               AND NOT EXISTS (SELECT 1 FROM seat_reservation b
-                              WHERE b.seat_id=s.id AND b.missed_at IS NULL AND b.starts_at<? AND b.ends_at>?)
+                              WHERE b.seat_id=s.id AND b.missed_at IS NULL AND b.repair_ticket IS NULL
+                                AND b.starts_at<? AND b.ends_at>?)
+              AND NOT EXISTS (SELECT 1 FROM seat_repair_block x WHERE x.room_id=r.id AND x.released_at IS NULL)
               AND NOT EXISTS (SELECT 1 FROM seat_room_hold h WHERE h.room_id=r.id AND h.released_at IS NULL
                               AND h.starts_at<? AND h.ends_at>?)
             ORDER BY r.name, s.label, s.id
@@ -157,10 +158,11 @@ public class SeatService {
         if (room.department != null && !room.department.equals(dept)) throw forbidden();
         Slot window = slot(date, start, end);
         if (!room.enabled || (room.weekdays & (1 << (date.getDayOfWeek().getValue()-1))) == 0 || start < room.open || end > room.close) throw conflict("座位已停用或所选时段未开放");
+        roomOccupancy.requireRepairClear(room.id);
         if (roomOccupancy.overlaps(room.id,window.start,window.end))
             throw conflict("该时段整间教室已被占用，请选择其他时段或教室");
         Boolean occupied = jdbc.queryForObject("""
-            SELECT EXISTS (SELECT 1 FROM seat_reservation WHERE seat_id=? AND missed_at IS NULL AND starts_at<? AND ends_at>?)
+            SELECT EXISTS (SELECT 1 FROM seat_reservation WHERE seat_id=? AND missed_at IS NULL AND repair_ticket IS NULL AND starts_at<? AND ends_at>?)
             """, Boolean.class, seatId, Timestamp.from(window.end), Timestamp.from(window.start));
         if (Boolean.TRUE.equals(occupied)) throw conflict("该座位在所选时段已有预约");
         UUID id = UUID.randomUUID();
@@ -185,10 +187,16 @@ public class SeatService {
     private Reservation mapReservation(ResultSet rs, int row) throws SQLException {
         ZonedDateTime start = rs.getTimestamp("starts_at").toInstant().atZone(CAMPUS_ZONE);
         ZonedDateTime end = rs.getTimestamp("ends_at").toInstant().atZone(CAMPUS_ZONE);
+        UUID repairTicket = rs.getObject("repair_ticket", UUID.class);
+        String status;
+        if (repairTicket != null) status = "CANCELLED_REPAIR";
+        else if (rs.getTimestamp("missed_at") != null) status = "MISSED";
+        else if (rs.getTimestamp("checked_in_at") != null) status = "CHECKED_IN";
+        else status = "RESERVED";
         return new Reservation(rs.getObject("id",UUID.class), rs.getString("seat_id"), rs.getString("room_id"),
             rs.getString("room_name"), rs.getString("label"), start.toLocalDate(), start.getHour(),
             end.toLocalDate().equals(start.toLocalDate()) ? end.getHour() : 24,
-            rs.getTimestamp("missed_at") != null ? "MISSED" : rs.getTimestamp("checked_in_at") == null ? "RESERVED" : "CHECKED_IN");
+            status, repairTicket, repairTicket == null ? null : "场地维修");
     }
 
     @Transactional
@@ -219,17 +227,19 @@ public class SeatService {
             """,String.class,id,user);
         if (rooms.isEmpty()) throw missing();
         Claim claim = jdbc.queryForObject("""
-            SELECT starts_at,checked_in_at,missed_at FROM seat_reservation WHERE id=? AND username=? FOR UPDATE
+            SELECT starts_at,checked_in_at,missed_at,repair_ticket FROM seat_reservation WHERE id=? AND username=? FOR UPDATE
             """, (rs,n) -> {
                 Timestamp checked = rs.getTimestamp("checked_in_at");
                 return new Claim(rs.getTimestamp("starts_at").toInstant(),
-                    checked == null ? null : checked.toInstant(), rs.getTimestamp("missed_at") != null);
+                    checked == null ? null : checked.toInstant(), rs.getTimestamp("missed_at") != null,
+                    rs.getObject("repair_ticket") != null);
             },id,user);
+        if (claim.repairCancelled) throw conflict("该预约已因场地维修取消");
         if (claim.missed) throw conflict("该预约已因未签到释放");
         if (claim.checkedInAt != null) return reservation(id);
         Instant now = clock.instant();
         if (now.isBefore(claim.start)) throw conflict("签到时间未到");
-        if (!now.isBefore(claim.start.plus(Duration.ofMinutes(15)))) throw conflict("签到时间已截止");
+        if (!now.isBefore(claim.start.plus(SeatTime.CHECK_IN_WINDOW))) throw conflict("签到时间已截止");
         if (code == null || code.isBlank()) throw bad("请输入教室屏幕上的签到码");
         Boolean matches = jdbc.queryForObject("""
             SELECT EXISTS (SELECT 1 FROM seat_room_code WHERE room_id=? AND day=? AND code=?)

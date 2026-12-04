@@ -1,6 +1,7 @@
 package edu.campus.seat;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 
@@ -11,6 +12,7 @@ import org.springframework.core.env.Profiles;
 
 @Configuration
 class SeatTime {
+    static final Duration CHECK_IN_WINDOW = Duration.ofMinutes(15);
     static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
 
     @Bean

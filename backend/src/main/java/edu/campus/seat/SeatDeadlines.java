@@ -43,13 +43,13 @@ public class SeatDeadlines {
                 db.query(
                         """
 SELECT b.id,s.room_id FROM seat_reservation b JOIN seat_catalog s ON s.id=b.seat_id
-WHERE b.checked_in_at IS NULL AND b.missed_at IS NULL AND (
+WHERE b.checked_in_at IS NULL AND b.missed_at IS NULL AND b.repair_ticket IS NULL AND (
     b.starts_at<=? OR (b.starts_at<=? AND b.late_reminded_at IS NULL)
      OR (b.starts_at>? AND b.starts_at<=? AND b.prior_reminded_at IS NULL))
 ORDER BY b.starts_at,b.id LIMIT 256
 """,
                         (rs, n) -> new Due(rs.getObject("id", UUID.class), rs.getString("room_id")),
-                        time(now.minusSeconds(900)),
+                        time(now.minus(SeatTime.CHECK_IN_WINDOW)),
                         time(now.minusSeconds(600)),
                         time(now),
                         time(now.plusSeconds(900)));
@@ -67,7 +67,7 @@ ORDER BY b.starts_at,b.id LIMIT 256
                         """
 SELECT b.username,b.starts_at,b.prior_reminded_at,b.late_reminded_at,r.name,s.label
 FROM seat_reservation b JOIN seat_catalog s ON b.seat_id=s.id JOIN seat_room r ON s.room_id=r.id
-WHERE b.id=? AND b.checked_in_at IS NULL AND b.missed_at IS NULL FOR UPDATE OF b
+WHERE b.id=? AND b.checked_in_at IS NULL AND b.missed_at IS NULL AND b.repair_ticket IS NULL FOR UPDATE OF b
 """,
                         due.id);
         if (pending.isEmpty()) return false;
@@ -76,7 +76,7 @@ WHERE b.id=? AND b.checked_in_at IS NULL AND b.missed_at IS NULL FOR UPDATE OF b
         Instant start = ((Timestamp) row.get("starts_at")).toInstant();
         Duration elapsed = Duration.between(start, now);
         String topic, title, body;
-        if (elapsed.compareTo(Duration.ofMinutes(15)) >= 0) {
+        if (elapsed.compareTo(SeatTime.CHECK_IN_WINDOW) >= 0) {
             topic = "missed";
             title = "预约已因未签到释放";
             body = "本次未在签到窗口内签到，座位已释放，已记一次违约。";

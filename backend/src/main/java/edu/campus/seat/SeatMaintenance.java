@@ -257,7 +257,7 @@ SELECT EXISTS(SELECT 1 FROM seat_catalog WHERE room_id=? AND label=? AND id<>?)
                 db.queryForObject(
                         """
 SELECT EXISTS(SELECT 1 FROM seat_reservation b JOIN seat_catalog s ON s.id=b.seat_id
-WHERE s.room_id=? AND b.seat_id=? AND b.missed_at IS NULL AND b.ends_at>?)
+WHERE s.room_id=? AND b.seat_id=? AND b.missed_at IS NULL AND b.repair_ticket IS NULL AND b.ends_at>?)
 """,
                         Boolean.class,
                         room,
@@ -274,7 +274,7 @@ WHERE s.room_id=? AND b.seat_id=? AND b.missed_at IS NULL AND b.ends_at>?)
 WITH commitments AS (
     SELECT b.starts_at,b.ends_at,a.department AS required_department,false AS whole_room
     FROM seat_reservation b JOIN seat_catalog s ON b.seat_id=s.id
-    JOIN identity_account a ON a.username=b.username WHERE s.room_id=? AND b.missed_at IS NULL
+    JOIN identity_account a ON a.username=b.username WHERE s.room_id=? AND b.missed_at IS NULL AND b.repair_ticket IS NULL
     UNION ALL
     SELECT h.starts_at,h.ends_at,r.department,true FROM seat_room_hold h
     JOIN seat_room r ON r.id=h.room_id WHERE h.room_id=? AND h.released_at IS NULL
@@ -324,7 +324,7 @@ SELECT EXISTS(SELECT 1 FROM commitments b WHERE b.ends_at>?
                 .query(
                         """
 SELECT r.id,r.name,r.department,count(b.id) AS reserved,count(b.checked_in_at) AS checked,
-       count(b.missed_at) AS missed
+       count(b.missed_at) AS missed, count(b.missed_at)+count(b.repair_ticket) AS cancelled
 FROM seat_room r LEFT JOIN seat_catalog s ON s.room_id=r.id LEFT JOIN seat_reservation b ON b.seat_id=s.id
     AND b.starts_at>=? AND b.starts_at<?
 WHERE (cast(? AS text) IS NULL OR r.id=?) GROUP BY r.id,r.name,r.department ORDER BY r.name,r.id
@@ -337,7 +337,7 @@ WHERE (cast(? AS text) IS NULL OR r.id=?) GROUP BY r.id,r.name,r.department ORDE
                                                 rs.getInt("reserved"),
                                                 rs.getInt("checked"),
                                                 rs.getInt("missed"),
-                                                rs.getInt("missed")),
+                                                rs.getInt("cancelled")),
                                         rs.getString("department")),
                         Timestamp.from(date.atStartOfDay(SeatTime.CAMPUS_ZONE).toInstant()),
                         Timestamp.from(

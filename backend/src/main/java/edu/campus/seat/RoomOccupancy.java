@@ -58,6 +58,13 @@ public class RoomOccupancy {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "教室不存在"));
     }
 
+    void requireRepairClear(String roomId) {
+        boolean blocked = Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM seat_repair_block WHERE room_id=? AND released_at IS NULL)
+            """, Boolean.class, roomId));
+        if (blocked) throw conflict("教室维修中，验收通过后可重新预约");
+    }
+
     boolean overlaps(String room, Instant start, Instant end) {
         return Boolean.TRUE.equals(
                 db.queryForObject(
@@ -100,13 +107,14 @@ FROM seat_room_hold WHERE application_id=?
             throw conflict("该申请已有其他占用记录，请刷新审批状态");
         }
 
+        requireRepairClear(roomId);
         if (overlaps(roomId, start, end)) throw conflict("该时段已有整间教室占用");
         boolean booked =
                 Boolean.TRUE.equals(
                         db.queryForObject(
                                 """
 SELECT EXISTS (SELECT 1 FROM seat_reservation b JOIN seat_catalog s ON s.id=b.seat_id
-               WHERE s.room_id=? AND b.missed_at IS NULL AND b.starts_at<? AND b.ends_at>?)
+               WHERE s.room_id=? AND b.missed_at IS NULL AND b.repair_ticket IS NULL AND b.starts_at<? AND b.ends_at>?)
 """,
                                 Boolean.class,
                                 roomId,
