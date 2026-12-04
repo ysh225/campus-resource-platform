@@ -61,6 +61,14 @@ function checkWindow(booking: Booking) {
   if (difference < 0) return '未到签到时间'
   return difference < 15 * 60000 ? '可签到' : '签到已截止'
 }
+function bookingStatus(booking: Booking) {
+  switch (booking.status) {
+    case 'CANCELLED_REPAIR': return '因维修取消'
+    case 'MISSED': return '未签到违约'
+    case 'CHECKED_IN': return '已签到'
+    default: return checkWindow(booking)
+  }
+}
 async function checkIn(booking: Booking) {
   if (saving.value) return
   saving.value = booking.id
@@ -95,8 +103,12 @@ onUnmounted(() => window.clearInterval(timer))
     <p v-else-if="error" class="state" role="alert">{{ error }} <button class="quiet" @click="load">重试</button></p>
     <p v-else-if="!items.length" class="state">{{ filter==='missed' ? '暂无违约记录' : '暂无预约记录' }}</p>
     <article v-for="b in items" v-else :key="b.id" class="booking">
-      <div class="booking-top"><h2>{{ b.roomName }} · {{ b.seatLabel }}</h2><span class="badge" :class="{ done: b.status === 'CHECKED_IN' }">{{ b.status === 'CHECKED_IN' ? '已签到' : b.status === 'MISSED' ? '未签到违约' : checkWindow(b) }}</span></div>
+      <div class="booking-top"><h2>{{ b.roomName }} · {{ b.seatLabel }}</h2><span class="badge" :class="{ done: b.status === 'CHECKED_IN' }">{{ bookingStatus(b) }}</span></div>
       <p class="booking-time">{{ b.date }}　{{ hourLabel(b.startHour) }}–{{ hourLabel(b.endHour) }}</p>
+      <div v-if="b.status === 'CANCELLED_REPAIR'" class="data-note">
+        <p>{{ b.cancelReason || '场地维修' }}，本次免记违约。</p>
+        <p v-if="b.repairTicket">维修工单 {{ b.repairTicket }}</p>
+      </div>
       <form v-if="b.status === 'RESERVED' && checkWindow(b) === '可签到'" class="inline-form" @submit.prevent="checkIn(b)">
         <label>教室签到码<input v-model="codes[b.id]" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="输入教室屏幕上的编码" /></label>
         <button class="primary" :disabled="!!saving || !codes[b.id]?.trim()">签到</button>

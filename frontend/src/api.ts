@@ -4,7 +4,8 @@ export type Outlet = 'FIXED' | 'RAIL' | 'NONE'
 export type Seat = { id: string; roomId: string; roomName: string; label: string; outlet: Outlet }
 export type Booking = {
   id: string; seatId: string; roomId: string; roomName: string; seatLabel: string
-  date: string; startHour: number; endHour: number; status: 'RESERVED' | 'CHECKED_IN' | 'MISSED'
+  date: string; startHour: number; endHour: number; status: 'RESERVED' | 'CHECKED_IN' | 'MISSED' | 'CANCELLED_REPAIR'
+  repairTicket: string | null; cancelReason: string | null
 }
 export type CampusTime = { now: string; date: string; hour: number; minute: number; maxHours: number; fixed: boolean; canBookCurrentHour: boolean }
 export type DailyCode = { roomId: string; roomName: string; date: string; code: string }
