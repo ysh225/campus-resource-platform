@@ -56,6 +56,7 @@ jobs:
       - run: docker compose up --build --wait --wait-timeout 180
       - run: python3 scripts/smoke.py
       - run: python3 scripts/smoke-operations.py
+      - run: python3 scripts/smoke-approvals.py
       - if: failure()
         run: docker compose logs --tail 80
       - if: always()

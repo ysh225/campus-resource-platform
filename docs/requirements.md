@@ -12,8 +12,9 @@
 | M1-03 至 M1-06 | 教室日码、签到窗口、分段提醒、超时释放与一次违约、历史复用和运营统计 | `SeatServiceTest`、`scripts/smoke.py`、学生和运营页面 |
 | D-02、D-03（座位与公共管理） | 邮件出箱与重试、变更与审计同事务、按业务资源查询 | `MailDeliveryTest`、`AuditLogTest`、测试邮箱与审计页面 |
 | REL-01 至 REL-03（阶段交付） | 持续构建、整栈检查、共享测试部署入口、版本化迁移 | `.github/workflows/check.yml`、`scripts/deploy-test.py` |
+| M2-01 至 M2-03、INT-01（整室与座位） | 提交与追踪、两级审批、驳回与超时撤销、按申请来源占用，以及终审与个人预约并发互斥 | `ApplicationWorkflowTests`、`RoomOccupancyTest`、`scripts/smoke-approvals.py` |
 
-整教室申请、维修工单及其跨模块联动按后续阶段推进。生产审批发布与回滚演练列入第五阶段。
+维修工单、维修封锁与多来源恢复在第四阶段交付。生产审批发布与回滚演练列入第五阶段。
 
 ## 角色与资源边界
 
