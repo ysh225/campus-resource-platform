@@ -54,12 +54,13 @@ public class SeatService {
     private final int defaultMaxHours;
     private final AccessRules access;
     private final AuditLog audit;
+    private final RoomOccupancy roomOccupancy;
     private final boolean fixed;
     private final SecureRandom random = new SecureRandom();
 
     SeatService(JdbcTemplate jdbc, IdentityAccounts accounts, Clock clock,
                 @Value("${CAMPUS_SEAT_MAX_HOURS:4}") int maxHours,
-                Environment environment, AccessRules access, AuditLog audit) {
+                Environment environment, AccessRules access, AuditLog audit, RoomOccupancy roomOccupancy) {
         if (maxHours < 1 || maxHours > 24) {
             throw new IllegalArgumentException("CAMPUS_SEAT_MAX_HOURS must be between 1 and 24");
         }
@@ -69,6 +70,7 @@ public class SeatService {
         this.defaultMaxHours = maxHours;
         this.access = access;
         this.audit = audit;
+        this.roomOccupancy = roomOccupancy;
         this.fixed = environment.acceptsProfiles(Profiles.of("local"))
             && !environment.getProperty("CAMPUS_DEMO_INSTANT", "").isBlank();
     }
@@ -123,10 +125,13 @@ public class SeatService {
               AND (CAST(? AS text) IS NULL OR r.id=?) AND (CAST(? AS text) IS NULL OR s.outlet=?)
               AND NOT EXISTS (SELECT 1 FROM seat_reservation b
                               WHERE b.seat_id=s.id AND b.missed_at IS NULL AND b.starts_at<? AND b.ends_at>?)
+              AND NOT EXISTS (SELECT 1 FROM seat_room_hold h WHERE h.room_id=r.id AND h.released_at IS NULL
+                              AND h.starts_at<? AND h.ends_at>?)
             ORDER BY r.name, s.label, s.id
             """, (rs,row) -> new Candidate(new Seat(rs.getString("id"), rs.getString("room_id"), rs.getString("name"),
                                       rs.getString("label"), rs.getString("outlet")),rs.getString("department")),
-            (1 << (date.getDayOfWeek().getValue()-1)), dept, start, end, roomId, roomId, outlet, outlet, Timestamp.from(slot.end), Timestamp.from(slot.start))
+            (1 << (date.getDayOfWeek().getValue()-1)), dept, start, end, roomId, roomId, outlet, outlet, Timestamp.from(slot.end), Timestamp.from(slot.start),
+            Timestamp.from(slot.end), Timestamp.from(slot.start))
             .stream().filter(row -> rights.allows("SEAT_BOOK",row.seat.roomId,row.department))
             .map(Candidate::seat).toList();
     }
@@ -152,6 +157,8 @@ public class SeatService {
         if (room.department != null && !room.department.equals(dept)) throw forbidden();
         Slot window = slot(date, start, end);
         if (!room.enabled || (room.weekdays & (1 << (date.getDayOfWeek().getValue()-1))) == 0 || start < room.open || end > room.close) throw conflict("座位已停用或所选时段未开放");
+        if (roomOccupancy.overlaps(room.id,window.start,window.end))
+            throw conflict("该时段整间教室已被占用，请选择其他时段或教室");
         Boolean occupied = jdbc.queryForObject("""
             SELECT EXISTS (SELECT 1 FROM seat_reservation WHERE seat_id=? AND missed_at IS NULL AND starts_at<? AND ends_at>?)
             """, Boolean.class, seatId, Timestamp.from(window.end), Timestamp.from(window.start));

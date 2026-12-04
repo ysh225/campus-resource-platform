@@ -271,15 +271,23 @@ WHERE s.room_id=? AND b.seat_id=? AND b.missed_at IS NULL AND b.ends_at>?)
         return Boolean.TRUE.equals(
                 db.queryForObject(
                         """
-SELECT EXISTS(SELECT 1 FROM seat_reservation b JOIN seat_catalog s ON b.seat_id=s.id
-JOIN identity_account a ON a.username=b.username WHERE s.room_id=? AND b.missed_at IS NULL AND b.ends_at>?
-  AND (NOT ? OR (cast(? AS text) IS NOT NULL AND a.department IS DISTINCT FROM ?)
+WITH commitments AS (
+    SELECT b.starts_at,b.ends_at,a.department AS required_department,false AS whole_room
+    FROM seat_reservation b JOIN seat_catalog s ON b.seat_id=s.id
+    JOIN identity_account a ON a.username=b.username WHERE s.room_id=? AND b.missed_at IS NULL
+    UNION ALL
+    SELECT h.starts_at,h.ends_at,r.department,true FROM seat_room_hold h
+    JOIN seat_room r ON r.id=h.room_id WHERE h.room_id=? AND h.released_at IS NULL
+)
+SELECT EXISTS(SELECT 1 FROM commitments b WHERE b.ends_at>?
+  AND (NOT ? OR ((b.whole_room OR cast(? AS text) IS NOT NULL) AND b.required_department IS DISTINCT FROM ?)
     OR (? & (1 << (extract(isodow FROM b.starts_at AT TIME ZONE 'Asia/Shanghai')::int-1)))=0
     OR extract(hour FROM b.starts_at AT TIME ZONE 'Asia/Shanghai')<?
     OR (b.ends_at AT TIME ZONE 'Asia/Shanghai') >
          date_trunc('day', b.starts_at AT TIME ZONE 'Asia/Shanghai') + (? * interval '1 hour')))
 """,
                         Boolean.class,
+                        room,
                         room,
                         Timestamp.from(clock.instant()),
                         enabled,
