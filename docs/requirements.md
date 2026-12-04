@@ -13,8 +13,10 @@
 | D-02、D-03（座位与公共管理） | 邮件出箱与重试、变更与审计同事务、按业务资源查询 | `MailDeliveryTest`、`AuditLogTest`、测试邮箱与审计页面 |
 | REL-01 至 REL-03（阶段交付） | 持续构建、整栈检查、共享测试部署入口、版本化迁移 | `.github/workflows/check.yml`、`scripts/deploy-test.py` |
 | M2-01 至 M2-03、INT-01（整室与座位） | 提交与追踪、两级审批、驳回与超时撤销、按申请来源占用，以及终审与个人预约并发互斥 | `ApplicationWorkflowTests`、`RoomOccupancyTest`、`scripts/smoke-approvals.py` |
+| M3-01 至 M3-03、D-02、D-03（物业） | 故障上报、按教室派单与改派、开工、两类时限升级、返修及报修人评分验收 | `RepairOrderTests`、物业报修页面和测试邮箱 |
+| INT-01 至 INT-03（维修联动） | 多笔工单独立封锁和解除，个人预约按签到和截止状态处理，保留整室批准，按座位、日期与单号追溯来源 | `RoomRepairsTest`、`SeatSourceTest`、`ApprovalRepairNoticesTest`、`scripts/smoke-repairs.py` |
 
-维修工单、维修封锁与多来源恢复在第四阶段交付。生产审批发布与回滚演练列入第五阶段。
+生产审批发布与回滚演练列入第五阶段。
 
 ## 角色与资源边界
 

@@ -57,6 +57,7 @@ jobs:
       - run: python3 scripts/smoke.py
       - run: python3 scripts/smoke-operations.py
       - run: python3 scripts/smoke-approvals.py
+      - run: python3 scripts/smoke-repairs.py
       - if: failure()
         run: docker compose logs --tail 80
       - if: always()
