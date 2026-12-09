@@ -44,7 +44,7 @@ input::placeholder { color: #738277; }
 .primary:disabled { color: #5e6e62; background: #e7ede6; border-color: #e7ede6; }
 .quiet { background: transparent; border: 0; border-radius: 5px; color: var(--green); font-weight: 600; padding: 7px 5px; }
 .quiet:hover { text-decoration: underline; }
-.section-head, .action-row, .booking-top { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
+.section-head, .action-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
 .section-head { border-bottom: 1px solid var(--line); padding-bottom: 18px; }
 .room-group { margin: 21px 0 24px; }
 .seat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin-top: 12px; }
@@ -60,11 +60,6 @@ input::placeholder { color: #738277; }
 .feedback, .alert { padding: 10px 14px; border-radius: 6px; font-size: .9rem; line-height: 1.55; }
 .feedback { color: #154d39; background: #e1eee1; margin-top: 16px; }
 .alert { color: #8d3529; background: #fff1e9; }
-.booking { padding: 24px; }
-.booking + .booking { border-top: 1px solid var(--line); }
-.booking-time { margin: 8px 0; font-variant-numeric: tabular-nums; }
-.badge { font-size: .83rem; color: #6b5528; background: #f7f1dc; border-radius: 5px; padding: 4px 9px; flex: none; }
-.badge.done { color: #174835; background: #e1eee1; }
 .inline-form { display: flex; gap: 9px; align-items: end; margin-top: 17px; max-width: 440px; }
 .inline-form label { flex: 1; }
 .display-panel > label { max-width: 300px; }
@@ -97,8 +92,6 @@ input::placeholder { color: #738277; }
   .filters { grid-template-columns: 1fr; }
   .action-row { flex-wrap: wrap; }
   .seat-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .booking { padding: 16px; }
-  .booking-top { align-items: start; }
 }
 /* Management forms */
 .tabs { flex-wrap: wrap; gap: 0 22px; }
@@ -131,3 +124,58 @@ input::placeholder { color: #738277; }
 .room-picker .room-pages { grid-column:1/-1; }
 .display-panel .room-picker { max-width:620px; }
 @media (max-width:550px) { .room-picker { grid-template-columns:minmax(0,1fr); } }
+
+/* Room, time and action order stays consistent across campus records. */
+.record-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 410px), 1fr));
+  gap: 14px; align-items: start;
+}
+.record-list > .state { grid-column: 1 / -1; }
+.record-card {
+  display: grid; gap: 12px; padding: clamp(18px, 3vw, 26px);
+  background: white; border: 1px solid var(--line); border-radius: 14px;
+}
+.record-heading { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 12px; }
+.record-place { min-width: 0; overflow-wrap: anywhere; }
+.record-place h2, .record-place h3 { font-size: 1.06rem; font-weight: 700; line-height: 1.4; }
+.record-location { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; margin-top: 4px; color: var(--muted); font-size: .875rem; }
+.record-seat { font-weight: 600; color: #3a5045; }
+.record-status {
+  align-self: start; max-width: 10em; padding: 4px 9px; border-radius: 20px;
+  background: #edf0ee; color: #44584e; font-size: .8rem; font-weight: 650; line-height: 1.5;
+}
+.record-status[data-tone="pending"] { background: #f7efd9; color: #70521e; }
+.record-status[data-tone="active"] { background: #e3eff5; color: #255269; }
+.record-status[data-tone="success"] { background: #e3f0e5; color: #20503e; }
+.record-status[data-tone="warning"] { background: #f7ead6; color: #795121; }
+.record-status[data-tone="danger"] { background: #f8e7e4; color: #903d32; }
+.record-schedule { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; font-variant-numeric: tabular-nums; }
+.record-schedule time { color: var(--muted); font-size: .89rem; }
+.record-schedule strong { font-weight: 650; line-height: 1.45; }
+.record-note { padding: 8px 12px; border-inline-start: 3px solid #9daea4; background: #f4f6f4; font-size: .9rem; line-height: 1.55; }
+.record-note[data-tone="warning"] { background: #faf5eb; border-color: #c99d5c; color: #6d512b; }
+.record-purpose { white-space: pre-line; line-height: 1.55; }
+.record-footer {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+  gap: 8px 16px; padding-top: 10px; border-top: 1px solid #e8ede6;
+}
+.record-details { min-width: 0; color: var(--muted); font-size: .88rem; }
+.record-details summary { width: fit-content; min-height: 38px; padding-block: 9px; color: var(--green); font-weight: 550; cursor: pointer; }
+.record-details summary:focus-visible { outline: 3px solid #5a997d; outline-offset: 2px; }
+.record-references { display: grid; gap: 5px; margin: 2px 0 8px; }
+.record-references div { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.record-references dd { margin: 0; color: #354e40; font-variant-numeric: tabular-nums; }
+.record-action {
+  min-height: 38px; padding: 7px 12px; border: 1px solid #bccfc3; border-radius: 7px;
+  background: #fff; color: var(--green); font-size: .89rem; font-weight: 650;
+}
+.record-action:hover:enabled { background: #eff5ef; border-color: var(--green); }
+.record-action:disabled { color: var(--muted); opacity: .68; }
+.record-form { display: grid; gap: 14px; background: #f5f7f2; border-radius: 9px; padding: 14px; }
+.record-card .inline-form { margin-top: 0; }
+.seat-room-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.seat-room-heading > span { color: var(--muted); font-size: .83rem; }
+@media (max-width: 550px) {
+  .record-action, .record-details summary { min-height: 44px; }
+  .record-details summary { padding-block: 12px; }
+}

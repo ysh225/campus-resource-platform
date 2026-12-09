@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { explain, hourLabel, post, request, type Booking, type CampusTime } from '../api'
-import { roomAddress } from '../rooms'
+import RecordHeader from './RecordHeader.vue'
+import RecordSchedule from './RecordSchedule.vue'
 
 const bookings = ref<Booking[]>([])
 const clock = ref<CampusTime | null>(null)
@@ -22,6 +23,10 @@ const reuseHours = ref(1)
 const reuseError = ref('')
 const message = ref('')
 function choose(b: Booking) {
+  if (reusing.value?.id === b.id) {
+    reusing.value = null
+    return
+  }
   reusing.value = b
   reuseError.value = ''
   const day = clock.value?.date || b.date
@@ -71,6 +76,12 @@ function bookingStatus(booking: Booking) {
     default: return checkWindow(booking)
   }
 }
+function bookingTone(booking: Booking) {
+  if (booking.status === 'CANCELLED_REPAIR') return 'warning'
+  if (booking.status === 'MISSED') return 'danger'
+  if (booking.status === 'CHECKED_IN') return 'success'
+  return checkWindow(booking) === '可签到' ? 'active' : 'neutral'
+}
 async function checkIn(booking: Booking) {
   if (saving.value) return
   saving.value = booking.id
@@ -89,36 +100,44 @@ onUnmounted(() => window.clearInterval(timer))
 <template>
   <div class="page-title"><h1>我的预约</h1><button class="quiet" :disabled="loading || !!saving" @click="load">刷新</button></div>
   <div class="toolbar">
-    <label>记录类型<select v-model="filter"><option value="all">全部预约</option><option value="missed">违约记录</option></select></label>
+    <label>记录类型<select v-model="filter" @change="reusing = null"><option value="all">全部预约</option><option value="missed">违约记录</option></select></label>
   </div>
   <p v-if="message" class="feedback" role="status">{{ message }}</p>
-  <form v-if="reusing" class="panel editor" @submit.prevent="rebook">
-    <h2>再次预约 · {{ reusing.roomName }} {{ reusing.seatLabel }}</h2>
-    <p class="room-address">{{ roomAddress(reusing) }}</p>
-    <div class="form-grid"><label>新预约日期<input type="date" v-model="reuseDate" :min="clock?.date" required></label>
-    <label>新开始整点<input type="number" min="0" max="23" v-model.number="reuseHour" required></label>
-    <label>预约小时数<input type="number" min="1" :max="Math.min(clock?.maxHours || 4, 24 - reuseHour)" v-model.number="reuseHours" required></label></div>
-    <p v-if="reuseError" role="alert" class="alert">{{ reuseError }}</p>
-    <div class="actions"><button class="primary" :disabled="!!saving">确认新预约</button><button class="quiet" type="button" :disabled="!!saving" @click="reusing=null">取消</button></div>
-  </form>
-  <section class="panel history">
+  <section class="record-list" aria-label="预约记录">
     <p v-if="loading" class="state" role="status">正在读取预约…</p>
     <p v-else-if="error" class="state" role="alert">{{ error }} <button class="quiet" @click="load">重试</button></p>
     <p v-else-if="!items.length" class="state">{{ filter==='missed' ? '暂无违约记录' : '暂无预约记录' }}</p>
-    <article v-for="b in items" v-else :key="b.id" class="booking">
-      <div class="booking-top"><h2>{{ b.roomName }} · {{ b.seatLabel }}</h2><span class="badge" :class="{ done: b.status === 'CHECKED_IN' }">{{ bookingStatus(b) }}</span></div>
-      <p class="room-address">{{ roomAddress(b) }}</p>
-      <p class="booking-time">{{ b.date }}　{{ hourLabel(b.startHour) }}–{{ hourLabel(b.endHour) }}</p>
-      <div v-if="b.status === 'CANCELLED_REPAIR'" class="data-note">
-        <p>{{ b.cancelReason || '场地维修' }}，本次免记违约。</p>
-        <p v-if="b.repairTicket">维修工单 {{ b.repairTicket }}</p>
-      </div>
+    <article v-for="b in items" v-else :key="b.id" class="record-card">
+      <RecordHeader :room-name="b.roomName" :location="b" :seat-label="b.seatLabel"
+        :status="bookingStatus(b)" :tone="bookingTone(b)" heading="h2" />
+      <RecordSchedule :date="b.date" :start-hour="b.startHour" :end-hour="b.endHour" />
+      <p v-if="b.status === 'CANCELLED_REPAIR'" class="record-note" data-tone="warning">
+        {{ b.cancelReason || '场地维修' }}，本次免记违约。
+      </p>
       <form v-if="b.status === 'RESERVED' && checkWindow(b) === '可签到'" class="inline-form" @submit.prevent="checkIn(b)">
         <label>教室签到码<input v-model="codes[b.id]" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="输入教室屏幕上的编码" /></label>
         <button class="primary" :disabled="!!saving || !codes[b.id]?.trim()">签到</button>
       </form>
       <p v-if="b.status === 'RESERVED' && checkWindow(b) === '未到签到时间'" class="muted">开始后 15 分钟内可签到</p>
-      <button class="quiet" :disabled="!!saving" @click="choose(b)">再次预约该座位</button>
+      <div class="record-footer">
+        <details v-if="b.reference || b.repairReference" class="record-details">
+          <summary>预约详情</summary>
+          <dl class="record-references">
+            <div v-if="b.reference"><dt>预约单号</dt><dd>{{ b.reference }}</dd></div>
+            <div v-if="b.repairReference"><dt>关联维修单</dt><dd>{{ b.repairReference }}</dd></div>
+          </dl>
+        </details>
+        <button class="record-action" :disabled="!!saving" :aria-expanded="reusing?.id === b.id" @click="choose(b)">
+          {{ reusing?.id === b.id ? '收起预约表单' : '再次预约该座位' }}
+        </button>
+      </div>
+      <form v-if="reusing?.id === b.id" class="record-form" @submit.prevent="rebook">
+        <div class="form-grid"><label>新预约日期<input type="date" v-model="reuseDate" :min="clock?.date" required></label>
+        <label>新开始整点<input type="number" min="0" max="23" v-model.number="reuseHour" required></label>
+        <label>预约小时数<input type="number" min="1" :max="Math.min(clock?.maxHours || 4, 24 - reuseHour)" v-model.number="reuseHours" required></label></div>
+        <p v-if="reuseError" role="alert" class="alert">{{ reuseError }}</p>
+        <div class="actions"><button class="primary" :disabled="!!saving">确认新预约</button></div>
+      </form>
       <p v-if="feedback[b.id]" :role="feedback[b.id].failed ? 'alert' : 'status'" :class="feedback[b.id].failed ? 'alert' : 'feedback'">{{ feedback[b.id].message }}</p>
     </article>
   </section>

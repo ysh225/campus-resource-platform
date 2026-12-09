@@ -28,11 +28,11 @@ import org.springframework.web.server.ResponseStatusException;
 public class RepairOrders {
     enum State { REPORTED, ASSIGNED, IN_PROGRESS, AWAITING_ACCEPTANCE, CLOSED }
 
-    record Ticket(UUID id, String roomId, String roomName, String reporter, String technician,
+    record Ticket(UUID id, String reference, String roomId, String roomName, String reporter, String technician,
                   String description, State status, Instant reportedAt, Instant deadline, int cycle,
                   Integer rating, String evaluation) {}
 
-    record View(UUID id, String roomId, String roomName, String building, Integer floor, String roomNumber,
+    record View(UUID id, String reference, String roomId, String roomName, String building, Integer floor, String roomNumber,
                 String reporter, String technician,
                 String description, State status, Instant reportedAt, Instant deadline, Integer rating,
                 String evaluation, List<RepairHistory.Step> steps, boolean canAssign, boolean canStart,
@@ -92,10 +92,11 @@ public class RepairOrders {
                 INSERT INTO repair_order(id,room_id,room_name,reporter,description,status,reported_at,deadline)
                 VALUES (?,?,?,?,?,'REPORTED',?,?)
                 """, id, room.id(), room.name(), user, detail, ts(now), ts(now.plus(responseTime)));
+        Ticket t = read(id, false);
         long step = history.record(id, "REPORTED", user, now, detail);
-        history.notify(id, stepKey(step), access.usersWith("REPAIR_DISPATCH", room.id(), room.department()),
+        history.notify(id, t.reference(), stepKey(step), access.usersWith("REPAIR_DISPATCH", room.id(), room.department()),
                 "新报修工单待派单", room.name() + " · " + detail);
-        return view(user, room, read(id, false), access.snapshot(user));
+        return view(user, room, t, access.snapshot(user));
     }
 
     @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -136,7 +137,7 @@ public class RepairOrders {
         State next = t.status == State.IN_PROGRESS ? State.IN_PROGRESS : State.ASSIGNED;
         db.update("UPDATE repair_order SET technician=?,status=? WHERE id=?", technician, next.name(), id);
         long step = history.record(id, "ASSIGNED", user, now, "指派给 " + technician);
-        history.notify(id, stepKey(step), List.of(technician), "收到维修派单", room.name() + " · " + t.description);
+        history.notify(id, t.reference(), stepKey(step), List.of(technician), "收到维修派单", room.name() + " · " + t.description);
         return refreshed(user, current);
     }
 
@@ -167,7 +168,7 @@ public class RepairOrders {
         markOverdue(t, current.room, now);
         db.update("UPDATE repair_order SET status='AWAITING_ACCEPTANCE',deadline=NULL WHERE id=?", id);
         long step = history.record(id, "COMPLETED", user, now, detail);
-        history.notify(id, stepKey(step), List.of(t.reporter), "维修完工待验收", detail);
+        history.notify(id, t.reference(), stepKey(step), List.of(t.reporter), "维修完工待验收", detail);
         return refreshed(user, current);
     }
 
@@ -181,7 +182,7 @@ public class RepairOrders {
         db.update("UPDATE repair_order SET status='IN_PROGRESS',cycle=cycle+1,deadline=? WHERE id=?",
                 ts(now.plus(resolutionTime)), id);
         long step = history.record(id, "RETURNED", user, now, detail);
-        history.notify(id, stepKey(step), List.of(t.technician), "工单已退回维修", detail);
+        history.notify(id, t.reference(), stepKey(step), List.of(t.technician), "工单已退回维修", detail);
         return refreshed(user, current);
     }
 
@@ -197,7 +198,7 @@ public class RepairOrders {
         db.update("UPDATE repair_order SET status='CLOSED',rating=?,evaluation=? WHERE id=?", rating, evaluation, id);
         String detail = rating + " 分" + (evaluation.isEmpty() ? "" : " · " + evaluation);
         long step = history.record(id, "ACCEPTED", user, now, detail);
-        history.notify(id, stepKey(step), List.of(t.technician), "报修人已通过验收", detail);
+        history.notify(id, t.reference(), stepKey(step), List.of(t.technician), "报修人已通过验收", detail);
         return refreshed(user, current);
     }
 
@@ -246,7 +247,7 @@ public class RepairOrders {
     private View view(String user, RoomInfo room, Ticket t, AccessRules.Snapshot rights) {
         boolean dispatch = rights.allows("REPAIR_DISPATCH", room.id(), room.department());
         boolean worker = user.equals(t.technician) && rights.allows("REPAIR_WORK", room.id(), room.department());
-        return new View(t.id, t.roomId, t.roomName, room.building(), room.floor(), room.roomNumber(),
+        return new View(t.id, t.reference, t.roomId, t.roomName, room.building(), room.floor(), room.roomNumber(),
                 t.reporter, t.technician, t.description, t.status, t.reportedAt,
                 t.deadline, t.rating, t.evaluation, history.steps(t.id), dispatch && assignable(t.status),
                 worker && t.status == State.ASSIGNED, worker && t.status == State.IN_PROGRESS,
@@ -260,7 +261,7 @@ public class RepairOrders {
 
     private Ticket map(ResultSet rs, int index) throws SQLException {
         Timestamp deadline = rs.getTimestamp("deadline");
-        return new Ticket(rs.getObject("id", UUID.class), rs.getString("room_id"), rs.getString("room_name"),
+        return new Ticket(rs.getObject("id", UUID.class), rs.getString("reference"), rs.getString("room_id"), rs.getString("room_name"),
                 rs.getString("reporter"), rs.getString("technician"), rs.getString("description"),
                 State.valueOf(rs.getString("status")), rs.getTimestamp("reported_at").toInstant(),
                 deadline == null ? null : deadline.toInstant(), rs.getInt("cycle"),
@@ -295,26 +296,27 @@ public class RepairOrders {
                 """, t.id, t.cycle, phase, ts(t.deadline));
         if (inserted == 1) {
             history.record(t.id, phase + "_ESCALATED", "system", now, overdueReason(phase));
-            routeAlerts(t.id, room, now);
+            routeAlerts(t, room, now);
         }
     }
 
     @Transactional
     public void retryAlerts(UUID id) {
         Locked current = locked(id);
-        routeAlerts(id, current.room, clock.instant());
+        routeAlerts(current.ticket, current.room, clock.instant());
     }
 
     private record Alert(int cycle, String phase) {}
 
-    private void routeAlerts(UUID id, RoomInfo room, Instant now) {
+    private void routeAlerts(Ticket ticket, RoomInfo room, Instant now) {
+        UUID id = ticket.id();
         List<String> dispatchers = access.usersWith("REPAIR_DISPATCH", room.id(), room.department());
         if (dispatchers.isEmpty()) return; // Keep the audit and deliver once a dispatcher is granted this room.
         List<Alert> alerts = db.query("""
                 SELECT cycle,phase FROM repair_escalation WHERE order_id=? AND notified_at IS NULL ORDER BY cycle
                 """, (rs,n) -> new Alert(rs.getInt(1),rs.getString(2)), id);
         for (Alert alert : alerts) {
-            history.notify(id, "escalation:" + alert.cycle, dispatchers, "维修工单超时升级",
+            history.notify(id, ticket.reference(), "escalation:" + alert.cycle, dispatchers, "维修工单超时升级",
                     room.name() + " · " + overdueReason(alert.phase));
             db.update("UPDATE repair_escalation SET notified_at=? WHERE order_id=? AND cycle=?",
                     ts(now), id, alert.cycle);

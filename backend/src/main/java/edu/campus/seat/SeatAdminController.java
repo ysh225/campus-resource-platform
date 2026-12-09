@@ -9,6 +9,7 @@ import java.security.Principal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api")
@@ -27,7 +28,7 @@ class SeatAdminController {
     @PostMapping("/manage/rooms")
     @ResponseStatus(HttpStatus.CREATED)
     SeatMaintenance.Room createRoom(Principal p, @RequestBody SeatMaintenance.Room body) {
-        return service.saveRoom(p.getName(), body.id(), body, true);
+        return service.saveRoom(p.getName(), body.id() == null ? UUID.randomUUID().toString() : body.id(), body, true);
     }
 
     @PutMapping("/manage/rooms/{id}")
@@ -51,7 +52,8 @@ class SeatAdminController {
     @ResponseStatus(HttpStatus.CREATED)
     SeatMaintenance.Seat createSeat(
             Principal p, @PathVariable String roomId, @RequestBody SeatMaintenance.Seat body) {
-        return service.saveSeat(p.getName(), roomId, body.id(), body, true);
+        return service.saveSeat(p.getName(), roomId,
+                body.id() == null ? UUID.randomUUID().toString() : body.id(), body, true);
     }
 
     @PutMapping("/manage/rooms/{roomId}/seats/{id}")
@@ -85,6 +87,11 @@ class SeatAdminController {
             @RequestParam LocalDate date,
             @RequestParam(required = false) String roomId) {
         return service.stats(p.getName(), date, roomId);
+    }
+
+    @GetMapping("/operations/rooms/{roomId}/seats")
+    List<SeatMaintenance.Seat> seatsForHistory(Principal actor, @PathVariable String roomId) {
+        return service.seatsForHistory(actor.getName(), roomId);
     }
 
     @ExceptionHandler(ResponseStatusException.class)

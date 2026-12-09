@@ -1,14 +1,27 @@
 <script setup lang="ts">
-import {onMounted, ref} from 'vue'
+import {computed, onMounted, ref, watch} from 'vue'
 import {change,explain,request} from '../api'
+import RoomPicker from './RoomPicker.vue'
+import { roomAddress, type RoomOption } from '../rooms'
 
 type Assignment={id:number;username:string;role:string;scope:string;scopeValue:string|null}
-type Catalog={permissions:string[];roles:{name:string;permissions:string[]}[];accounts:{username:string;displayName:string;department:string}[];grants:Assignment[]}
+type GrantRoom = RoomOption & {enabled:boolean}
+type Catalog={rooms:GrantRoom[];permissions:string[];roles:{name:string;permissions:string[]}[];accounts:{username:string;displayName:string;department:string}[];grants:Assignment[]}
 const labels: Record<string,string>={SEAT_BOOK:'个人座位预约',ROOM_MANAGE:'教室与座位管理',OPERATIONS_READ:'运营统计',SETTINGS_MANAGE:'预约配置',AUTH_MANAGE:'角色授权',ROOM_APPLY:'教室申请',DEPT_APPROVE:'院系初审',VENUE_APPROVE:'场地终审',AUDIT_READ:'操作审计',REPAIR_DISPATCH:'物业派单',REPAIR_WORK:'维修处理'}
 const scopes:Record<string,string>={ALL:'全校',DEPARTMENT:'指定院系',ROOM:'指定教室'}
 const catalog=ref<Catalog>(), name=ref(''), permissions=ref<string[]>([])
 const username=ref(''), role=ref(''), scope=ref('DEPARTMENT'), value=ref(''), filterUser=ref('')
 const error=ref(''), notice=ref(''), busy=ref(false)
+const grantRooms = computed(() => catalog.value?.rooms.filter(room => room.enabled) ?? [])
+const roomNames = computed(() => new Map(catalog.value?.rooms.map(room => [room.id, room]) ?? []))
+const accountNames = computed(() => new Map(catalog.value?.accounts.map(a => [a.username, a.displayName]) ?? []))
+watch(scope, () => { value.value = '' }, {flush:'sync'})
+function scopeName(grant: Assignment) {
+  if (grant.scope === 'ALL') return '全校'
+  if (grant.scope !== 'ROOM') return grant.scopeValue || '指定院系'
+  const room = roomNames.value.get(grant.scopeValue || '')
+  return room ? room.name + (room.building ? ' · ' + roomAddress(room) : '') : '历史教室'
+}
 async function load() {
   catalog.value=await request<Catalog>('/access/catalog')
   if(!username.value) username.value=catalog.value.accounts[0]?.username || ''
@@ -55,16 +68,17 @@ onMounted(()=>perform(load))
         <label>成员账号<select v-model="username" required><option v-for="a in catalog.accounts" :key="a.username" :value="a.username">{{a.displayName}} · {{a.username}}</option></select></label>
         <label>角色<select v-model="role" required><option v-for="r in catalog.roles" :key="r.name" :value="r.name">{{r.name}}</option></select></label>
         <label>数据范围<select v-model="scope"><option v-for="(label,key) in scopes" :key="key" :value="key">{{label}}</option></select></label>
-        <label v-if="scope!=='ALL'">{{scope==='DEPARTMENT'?'院系编号':'教室编号'}}<input v-model.trim="value" required></label>
+        <label v-if="scope==='DEPARTMENT'">院系<input v-model.trim="value" required></label>
+        <RoomPicker v-if="scope==='ROOM'" v-model="value" :rooms="grantRooms" label="授权教室" :disabled="busy" />
       </div>
       <p class="data-note" v-if="role">此角色权限：{{catalog.roles.find(r=>r.name===role)?.permissions.map(p=>labels[p]||p).join('、')}}</p>
       <div><button class="primary" :disabled="busy">确认授权</button></div>
     </form>
     <section class="panel editor"><h2>授权记录</h2>
-      <label>按账号筛选<input v-model.trim="filterUser" placeholder="账号"></label>
+      <label>筛选成员<input v-model.trim="filterUser" placeholder="姓名或账号"></label>
       <div class="data-scroll"><table class="data-table"><thead><tr><th>账号</th><th>角色</th><th>数据范围</th><th>操作</th></tr></thead>
-        <tbody><tr v-for="g in catalog.grants.filter(gr=>gr.username.includes(filterUser))" :key="g.id">
-        <td>{{g.username}}</td><td>{{g.role}}</td><td>{{scopes[g.scope]||g.scope}} {{g.scopeValue}}</td>
+        <tbody><tr v-for="g in catalog.grants.filter(gr=>gr.username.includes(filterUser) || accountNames.get(gr.username)?.includes(filterUser))" :key="g.id">
+        <td>{{accountNames.get(g.username) || g.username}}</td><td>{{g.role}}</td><td>{{scopeName(g)}}</td>
         <td><button class="quiet danger" :disabled="busy" @click="revoke(g)">撤销授权</button></td></tr></tbody>
       </table></div>
     </section>

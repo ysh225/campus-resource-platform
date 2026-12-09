@@ -126,7 +126,7 @@ class SeatMaintenance {
                 || input.weekdays == null
                 || input.weekdays.isEmpty()
                 || input.weekdays.stream().anyMatch(d -> d == null || d < 1 || d > 7))
-            throw error(HttpStatus.BAD_REQUEST, "请填写教室名称、编号、开放时间与开放日");
+            throw error(HttpStatus.BAD_REQUEST, "请检查教室名称、开放时间和开放日");
         String dept =
                 input.department == null || input.department.isBlank()
                         ? null
@@ -193,6 +193,16 @@ class SeatMaintenance {
 
     List<Seat> catalog(String user, String id) {
         authorizedRoom(user, id, false);
+        return seatsInRoom(id);
+    }
+
+    List<Seat> seatsForHistory(String user, String id) {
+        Room room = findRoom(id, false);
+        access.require(user, "OPERATIONS_READ", id, room.department);
+        return seatsInRoom(id);
+    }
+
+    private List<Seat> seatsInRoom(String id) {
         return db.query(
                 "SELECT * FROM seat_catalog WHERE room_id=? ORDER BY retired,label,id",
                 (rs, n) ->
@@ -216,7 +226,7 @@ class SeatMaintenance {
                 || input.label.length() > 40
                 || input.outlet == null
                 || !Set.of("FIXED", "RAIL", "NONE").contains(input.outlet))
-            throw error(HttpStatus.BAD_REQUEST, "请填写座位编号、名称与有效插座类型");
+            throw error(HttpStatus.BAD_REQUEST, "请检查座位名称和插座类型");
         if (create) {
             int n =
                     db.update(

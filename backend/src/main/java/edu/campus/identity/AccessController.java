@@ -24,6 +24,7 @@ class AccessController {
     record Grant(long id, String username, String role, String scope, String scopeValue) {}
 
     record Account(String username, String displayName, String department) {}
+    record GrantRoom(String id, String name, String building, Integer floor, String roomNumber, boolean enabled) {}
 
     private final JdbcTemplate jdbc;
     private final AccessRules rules;
@@ -72,7 +73,12 @@ class AccessController {
                                         r.getString(3),
                                         r.getString(4),
                                         r.getString(5)));
+        List<GrantRoom> rooms = jdbc.query("""
+                SELECT id,name,building,floor,room_number,enabled FROM seat_room ORDER BY name,id
+                """, (r, n) -> new GrantRoom(r.getString("id"), r.getString("name"), r.getString("building"),
+                        r.getObject("floor", Integer.class), r.getString("room_number"), r.getBoolean("enabled")));
         return Map.of(
+                "rooms", rooms,
                 "permissions",
                 AccessRules.PERMISSIONS,
                 "accounts",

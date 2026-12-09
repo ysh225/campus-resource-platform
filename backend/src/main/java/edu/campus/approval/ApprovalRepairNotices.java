@@ -13,7 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ApprovalRepairNotices {
-    private record ApprovedUse(UUID application, String applicant) {}
+    private record ApprovedUse(UUID application, String applicant, String roomName, String reference, String repairReference) {}
 
     private final JdbcTemplate db;
     private final Clock clock;
@@ -31,11 +31,14 @@ public class ApprovalRepairNotices {
     @Transactional(propagation = Propagation.MANDATORY)
     public void notifyAffected(String roomId, UUID ticket) {
         var affected = db.query("""
-                SELECT id,applicant FROM room_application
+                SELECT id,applicant,room_name,reference,
+                       (SELECT reference FROM repair_order WHERE id=?) AS repair_reference
+                FROM room_application
                 WHERE room_id=? AND status='APPROVED' AND ends_at>?
                 ORDER BY starts_at,id
-                """, (row, index) -> new ApprovedUse(row.getObject("id", UUID.class), row.getString("applicant")),
-                roomId, Timestamp.from(clock.instant()));
+                """, (row, index) -> new ApprovedUse(row.getObject("id", UUID.class), row.getString("applicant"),
+                        row.getString("room_name"), row.getString("reference"), row.getString("repair_reference")),
+                ticket, roomId, Timestamp.from(clock.instant()));
         if (affected.isEmpty()) return;
         String department = db.queryForObject("SELECT department FROM seat_room WHERE id=?", String.class, roomId);
         var managers = access.usersWith("VENUE_APPROVE", roomId, department);
@@ -45,8 +48,9 @@ public class ApprovalRepairNotices {
             for (String username : recipients) {
                 notifications.enqueue("M3:" + ticket + ":ROOM_APPLICATION:" + use.application(), username,
                         "已批准的教室预约遇到维修",
-                        "教室 " + roomId + " 已进入维修。原批准时段保留，请协调使用安排。申请编号 "
-                                + use.application() + "，维修工单 " + ticket + "。");
+                        use.roomName() + " 已进入维修。原批准时段保留，请协调使用安排。申请单号 "
+                                + use.reference() + "。" + (use.repairReference() == null ? ""
+                                : "维修工单 " + use.repairReference() + "。"));
             }
         }
     }

@@ -36,6 +36,7 @@ public class ApplicationWorkflow {
 
     record View(
             UUID id,
+            String reference,
             String roomId,
             String roomName,
             String building,
@@ -57,6 +58,7 @@ public class ApplicationWorkflow {
 
     private record Row(
             UUID id,
+            String reference,
             String room,
             String name,
             String building,
@@ -283,7 +285,7 @@ ORDER BY deadline,id LIMIT 100
                 "room-app:" + row.id() + ":" + status,
                 row.user(),
                 subject,
-                row.name() + " · " + row.id() + " " + reason);
+                "申请 " + row.reference() + " · " + row.name() + "。" + reason);
     }
 
     private void update(UUID id, String status, String reason) {
@@ -305,6 +307,7 @@ ORDER BY deadline,id LIMIT 100
     private Row map(ResultSet r, int n) throws SQLException {
         return new Row(
                 r.getObject("id", UUID.class),
+                r.getString("reference"),
                 r.getString("room_id"),
                 r.getString("room_name"),
                 r.getString("building"),
@@ -350,6 +353,7 @@ ORDER BY deadline,id LIMIT 100
         boolean useDirectory = r.building() == null && currentRoom != null;
         return new View(
                 r.id(),
+                r.reference(),
                 r.room(),
                 r.name(),
                 useDirectory ? currentRoom.building() : r.building(),

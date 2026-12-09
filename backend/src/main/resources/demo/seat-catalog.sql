@@ -1,19 +1,11 @@
-INSERT INTO seat_building(name) VALUES ('图书馆'), ('信息楼'), ('教学楼A'), ('教学楼B')
+INSERT INTO seat_building(name) VALUES ('教学楼A'), ('教学楼B'), ('图书馆')
 ON CONFLICT DO NOTHING;
 
--- Backfill only the original demo records on an existing installation.
-UPDATE seat_room r SET building=d.building, floor=d.floor, room_number=d.number
-FROM (VALUES ('library','图书馆 · 静思阅览室','图书馆',2,'201'),
-             ('cs-lab','信息楼 · 研习室','信息楼',3,'301')) AS d(id,name,building,floor,number)
-WHERE r.id=d.id AND r.name=d.name AND r.building IS NULL
-  AND NOT EXISTS (SELECT 1 FROM seat_room other WHERE other.building=d.building
-                  AND other.floor=d.floor AND other.room_number=d.number);
-
 INSERT INTO seat_room(id, name, department, open_hour, close_hour, building, floor, room_number) VALUES
-    ('library', '图书馆 · 静思阅览室', NULL, 8, 22, '图书馆', 2, '201'),
+    ('library', '静思阅览室', NULL, 8, 22, '图书馆', 2, '201'),
     ('lib-reading', '文献阅览室', NULL, 8, 22, '图书馆', 3, '302'),
-    ('cs-lab', '信息楼 · 研习室', 'CS', 8, 22, '信息楼', 3, '301'),
-    ('cs-discussion', '讨论室', 'CS', 8, 22, '信息楼', 3, '302'),
+    ('cs-lab', '计算机研习室', 'CS', 8, 22, '教学楼B', 3, '301'),
+    ('cs-discussion', '小组讨论室', 'CS', 8, 22, '教学楼B', 3, '302'),
     ('a-study-1', '自习一室', NULL, 8, 22, '教学楼A', 2, 'B102'),
     ('a-study-2', '自习二室', NULL, 8, 22, '教学楼A', 2, 'B103'),
     ('a-study-3', '自习三室', NULL, 8, 22, '教学楼A', 3, 'B301'),

@@ -118,8 +118,10 @@ onMounted(prepare)
       <p v-else-if="!date" class="state">请选择预约日期。</p>
       <p v-else-if="!seatCount" class="state">当前条件下没有可预约座位，可更换时段或教学楼。</p>
       <div v-for="g in visible" :key="g.room.id" class="room-group">
-        <h3>{{ g.room.name }}</h3>
-        <p class="room-address">{{ roomAddress(g.room) }}</p>
+        <div class="seat-room-heading">
+          <div><h3>{{ g.room.name }}</h3><p v-if="g.room.building" class="room-address">{{ roomAddress(g.room) }}</p></div>
+          <span>{{ g.seats.length }} 个可选座位</span>
+        </div>
         <div class="seat-grid">
           <button v-for="s in g.seats" :key="s.id" class="seat" :disabled="saving" :aria-pressed="selected?.id === s.id"
             :aria-label="g.room.name + ' ' + s.label + ' ' + outlets[s.outlet]" @click="selected = s; bookingError = ''">
@@ -130,7 +132,7 @@ onMounted(prepare)
       <RoomPagination :page="page" :count="count" :disabled="saving" @update:page="choosePage" />
       <p v-if="bookingError" class="alert" role="alert">{{ bookingError }}</p>
       <div v-if="seatCount" class="action-row">
-        <div v-if="selected" class="summary"><strong>{{ selected.roomName }} · {{ selected.label }}</strong><span>{{ roomAddress(selected) }}</span><span>{{ date }}　{{ hourLabel(start) }}–{{ hourLabel(end) }}</span></div>
+        <div v-if="selected" class="summary"><strong>{{ selected.roomName }} · 座位 {{ selected.label }}</strong><span v-if="selected.building">{{ roomAddress(selected) }}</span><span>{{ date }}　{{ hourLabel(start) }}–{{ hourLabel(end) }}</span></div>
         <span v-else class="muted">请选择座位</span>
         <button class="primary" :disabled="!selected || saving" @click="reserve">{{ saving ? '预约中…' : '确认预约' }}</button>
       </div>

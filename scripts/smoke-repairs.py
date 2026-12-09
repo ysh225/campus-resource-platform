@@ -15,7 +15,7 @@ def login(name):
     return client
 
 
-def wait_for_notices(ticket):
+def wait_for_notices(reference):
     inbox = "http://127.0.0.1:" + os.environ.get("CAMPUS_MAILBOX_PORT", "18172") + "/api/v1"
     outstanding = {
         ("student1@campus.test", "座位预约因场地维修已取消"),
@@ -35,11 +35,11 @@ def wait_for_notices(ticket):
             matches = {(to["Address"], msg["Subject"]) for to in msg["To"]} & outstanding
             if matches:
                 with urlopen(inbox + "/message/" + msg["ID"], timeout=5) as response:
-                    if ticket in json.load(response)["Text"]:
+                    if reference in json.load(response)["Text"]:
                         outstanding.difference_update(matches)
         if outstanding:
             time.sleep(1)
-    assert not outstanding, f"Missing SMTP messages for repair {ticket}: {outstanding}"
+    assert not outstanding, f"Missing SMTP messages for repair {reference}: {outstanding}"
 
 
 def main():
@@ -130,7 +130,8 @@ def main():
             ("M2", approved, "APPROVED"), ("M1", waiting["id"], "CANCELLED_REPAIR")} <= records
     audit = admin.call("/api/audit?type=REPAIR&id=" + first)
     assert {"STARTED", "RETURNED", "ACCEPTED"} <= {item["action"] for item in audit}
-    wait_for_notices(first)
+    assert booking["repairReference"].startswith("BX-")
+    wait_for_notices(booking["repairReference"])
     print("PASS two independent repairs, return and acceptance, seat cancellation without violation, "
           "existing room approval, traceable M1/M2/M3 records and four SMTP recipients")
 

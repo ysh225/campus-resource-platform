@@ -9,6 +9,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 @Component
 @Profile("local")
@@ -23,9 +24,12 @@ class SeatDemoData implements ApplicationRunner {
     }
 
     @Override
+    @Transactional
     public void run(ApplicationArguments args) {
         if (!environment.getProperty("CAMPUS_DEMO_PASSWORD", "").isBlank()) {
-            var seed = new ResourceDatabasePopulator(new ClassPathResource("demo/seat-catalog.sql"));
+            var seed = new ResourceDatabasePopulator(
+                    new ClassPathResource("demo/seat-catalog.sql"),
+                    new ClassPathResource("demo/upgrade-demo-rooms.sql"));
             seed.execute(dataSource);
         }
     }

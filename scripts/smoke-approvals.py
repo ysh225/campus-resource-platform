@@ -26,7 +26,7 @@ def available_seat_ids(student, day, room_id, start_hour, end_hour):
     return [seat["id"] for seat in student.call(f"/api/seats?{query}")]
 
 
-def check_approval_email(application_id):
+def check_approval_email(reference):
     mailbox_port = os.environ.get("CAMPUS_MAILBOX_PORT", "18172")
     mailbox = f"http://127.0.0.1:{mailbox_port}/api/v1"
     recipient = "student1@campus.test"
@@ -41,10 +41,10 @@ def check_approval_email(application_id):
                 continue
             with urlopen(f"{mailbox}/message/{message['ID']}", timeout=5) as response:
                 body = json.load(response)["Text"]
-            if application_id in body:
+            if reference in body:
                 return
         time.sleep(0.5)
-    raise AssertionError(f"Approval email for {application_id} did not reach {recipient} within 45 seconds")
+    raise AssertionError(f"Approval email for {reference} did not reach {recipient} within 45 seconds")
 
 
 def main():
@@ -110,7 +110,7 @@ def main():
         ("DEPT_APPROVED", "deptreview"),
         ("APPROVED", "venuereview"),
     ], "Audit history does not match the accepted approval sequence"
-    check_approval_email(application_id)
+    check_approval_email(application["reference"])
     print("PASS two-level approval, atomic occupancy, adjacent slot, audit and actual SMTP delivery")
 
 

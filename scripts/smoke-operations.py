@@ -54,14 +54,11 @@ def main():
     operator.login("ops")
 
     suffix = uuid4().hex[:8]
-    room_id = f"qa-{suffix}"
-    room_path = f"/api/manage/rooms/{room_id}"
     room = {
-        "id": room_id,
         "name": f"验收教室 {suffix}",
         "building": "运营验收楼",
         "floor": 2,
-        "roomNumber": room_id.upper(),
+        "roomNumber": f"QA-{suffix.upper()}",
         "department": "CS",
         "openHour": 8,
         "closeHour": 21,
@@ -70,12 +67,21 @@ def main():
     }
     created = admin.call("/api/manage/rooms", body=room, status=201)
     assert all(created[field] == value for field, value in room.items()), "Room configuration differs"
+    room_id = created["id"]
+    room_path = f"/api/manage/rooms/{room_id}"
     try:
+        grant_rooms = admin.call("/api/access/catalog")["rooms"]
+        assert any(r["id"] == room_id and r["enabled"] and r["roomNumber"] == room["roomNumber"]
+                   for r in grant_rooms), "Grant picker is missing the registered room and its address"
         student.call(f"{room_path}/seats", status=403)
         role_name = f"验收教室管理-{suffix}"
         grant_id = grant_room_management(admin, room_id, role_name)
         try:
             check_seat_lifecycle(student, room_id)
+            seat = student.call(f"{room_path}/seats", body={"label":"A02", "outlet":"NONE", "enabled":True}, status=201)
+            listed = operator.call(f"/api/operations/rooms/{room_id}/seats")
+            assert any(row["id"] == seat["id"] and row["label"] == "A02" for row in listed)
+            student.call(f"/api/operations/rooms/{room_id}/seats", status=403)
         finally:
             admin.call(f"/api/access/grants/{grant_id}", method="DELETE", status=204)
 

@@ -23,6 +23,7 @@ export const stepLabels: Record<string, string> = {
 
 export type RepairTicket = RoomLocation & {
   id: string
+  reference: string
   roomId: string
   roomName: string
   reporter: string

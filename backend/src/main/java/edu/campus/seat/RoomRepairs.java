@@ -19,7 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class RoomRepairs {
     private record Booking(UUID id, String user, String label, Instant start, Instant end,
-                           boolean checkedIn) {}
+                           boolean checkedIn, String repairReference) {}
 
     private final JdbcTemplate db;
     private final RoomOccupancy rooms;
@@ -53,20 +53,22 @@ public class RoomRepairs {
         }
         audit.record(actor, "ROOM_BLOCKED", "REPAIR", ticket.toString(), roomId + " " + now.toInstant());
         var affected = db.query("""
-            SELECT b.id,b.username,s.label,b.starts_at,b.ends_at,b.checked_in_at
+            SELECT b.id,b.username,s.label,b.starts_at,b.ends_at,b.checked_in_at,
+                   (SELECT reference FROM repair_order WHERE id=?) AS repair_reference
             FROM seat_reservation b JOIN seat_catalog s ON s.id=b.seat_id
             WHERE s.room_id=? AND b.ends_at>? AND b.missed_at IS NULL AND b.repair_ticket IS NULL
             AND (b.checked_in_at IS NOT NULL OR b.starts_at>?)
             ORDER BY b.id FOR UPDATE OF b
             """, (rs, n) -> new Booking(rs.getObject("id", UUID.class), rs.getString("username"),
                 rs.getString("label"), rs.getTimestamp("starts_at").toInstant(),
-                rs.getTimestamp("ends_at").toInstant(), rs.getTimestamp("checked_in_at") != null),
-            roomId, now, Timestamp.from(now.toInstant().minus(SeatTime.CHECK_IN_WINDOW)));
+                rs.getTimestamp("ends_at").toInstant(), rs.getTimestamp("checked_in_at") != null,
+                rs.getString("repair_reference")),
+            ticket, roomId, now, Timestamp.from(now.toInstant().minus(SeatTime.CHECK_IN_WINDOW)));
         for (Booking booking : affected) {
             String detail = room.name() + " · " + booking.label() + " · "
                     + booking.start().atZone(SeatTime.CAMPUS_ZONE).toLocalDateTime() + " 至 "
                     + booking.end().atZone(SeatTime.CAMPUS_ZONE).toLocalTime()
-                    + "。维修工单 " + ticket + "。";
+                    + "。" + (booking.repairReference() == null ? "" : "维修工单 " + booking.repairReference() + "。");
             String key = "M3:" + ticket + ":seat:" + booking.id();
             if (booking.checkedIn()) {
                 mail.enqueue(key, booking.user(), "已签到教室开始维修", detail + "请配合现场安排，签到记录保留。");

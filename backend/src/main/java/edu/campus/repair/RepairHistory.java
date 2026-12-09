@@ -33,9 +33,9 @@ class RepairHistory {
         return seq;
     }
 
-    void notify(UUID id, String event, Collection<String> recipients, String subject, String detail) {
+    void notify(UUID id, String reference, String event, Collection<String> recipients, String subject, String detail) {
         for (String recipient : recipients) {
-            mail.enqueue("repair:" + id + ":" + event, recipient, subject, "工单 " + id + " · " + detail);
+            mail.enqueue("repair:" + id + ":" + event, recipient, subject, "工单 " + reference + " · " + detail);
         }
     }
 

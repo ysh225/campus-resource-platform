@@ -44,6 +44,11 @@ class ApprovalRepairNoticesTest {
         var recipients = db.queryForList("SELECT username FROM notification_outbox WHERE business_key=?",
                 String.class, prefix + active);
         assertThat(recipients).containsOnlyOnce("notice-applicant","notice-venue").doesNotContain("notice-outsider");
+        String reference = db.queryForObject("SELECT reference FROM room_application WHERE id=?", String.class, active);
+        var messages = db.queryForList("SELECT body FROM notification_outbox WHERE business_key=?",
+                String.class, prefix + active);
+        assertThat(messages).allSatisfy(body -> assertThat(body).contains(reference)
+                .doesNotContain(active.toString(), ticket.toString()));
         assertThat(db.queryForObject("SELECT count(*) FROM notification_outbox WHERE business_key IN (?,?)",
                 Integer.class, prefix + ended, prefix + pending)).isZero();
         assertThat(db.queryForObject("SELECT status FROM room_application WHERE id=?", String.class, active))

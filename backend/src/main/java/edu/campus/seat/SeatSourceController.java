@@ -18,7 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @RequestMapping("/api/operations")
 class SeatSourceController {
-    record Source(String source, UUID sourceId, String action, Instant startAt, Instant endAt, Instant changedAt) {}
+    record Source(String source, UUID sourceId, String reference, String action, Instant startAt, Instant endAt, Instant changedAt) {}
     private record Room(String id, String department) {}
 
     private final JdbcTemplate db;
@@ -45,24 +45,27 @@ class SeatSourceController {
         var until = Timestamp.from(day.plusDays(1).toInstant());
         return db.query("""
                 SELECT * FROM (
-                    SELECT 'M1' AS source, id, CASE WHEN repair_ticket IS NOT NULL THEN 'CANCELLED_REPAIR'
+                    SELECT 'M1' AS source, id, reference, CASE WHEN repair_ticket IS NOT NULL THEN 'CANCELLED_REPAIR'
                            WHEN missed_at IS NOT NULL THEN 'MISSED' WHEN checked_in_at IS NOT NULL THEN 'CHECKED_IN'
                            ELSE 'RESERVED' END AS action, starts_at, ends_at,
                            COALESCE(repair_cancelled_at,missed_at,checked_in_at,created_at) AS changed_at
                     FROM seat_reservation WHERE seat_id=? AND starts_at<? AND ends_at>?
                     UNION ALL
-                    SELECT 'M2',application_id,CASE WHEN released_at IS NULL THEN 'APPROVED' ELSE 'RELEASED' END,
-                           starts_at,ends_at,COALESCE(released_at,registered_at)
-                    FROM seat_room_hold WHERE room_id=? AND starts_at<? AND ends_at>?
+                    SELECT 'M2',h.application_id,a.reference,CASE WHEN released_at IS NULL THEN 'APPROVED' ELSE 'RELEASED' END,
+                           h.starts_at,h.ends_at,COALESCE(h.released_at,h.registered_at)
+                    FROM seat_room_hold h LEFT JOIN room_application a ON a.id=h.application_id
+                    WHERE h.room_id=? AND h.starts_at<? AND h.ends_at>?
                     UNION ALL
-                    SELECT 'M3',ticket_id,CASE WHEN released_at IS NULL THEN 'REPAIR_BLOCKED' ELSE 'RELEASED' END,
+                    SELECT 'M3',b.ticket_id,t.reference,CASE WHEN released_at IS NULL THEN 'REPAIR_BLOCKED' ELSE 'RELEASED' END,
                            blocked_at,released_at,COALESCE(released_at,blocked_at)
-                    FROM seat_repair_block WHERE room_id=? AND blocked_at<?
+                    FROM seat_repair_block b LEFT JOIN repair_order t ON t.id=b.ticket_id
+                    WHERE b.room_id=? AND blocked_at<?
                            AND (released_at IS NULL OR released_at>? OR blocked_at>=?)
                 ) history ORDER BY changed_at DESC,source,id
                 """, (r, n) -> {
                     Timestamp end = r.getTimestamp("ends_at");
-                    return new Source(r.getString("source"),r.getObject("id",UUID.class),r.getString("action"),
+                    return new Source(r.getString("source"),r.getObject("id",UUID.class),r.getString("reference"),
+                            r.getString("action"),
                             r.getTimestamp("starts_at").toInstant(),end == null ? null : end.toInstant(),
                             r.getTimestamp("changed_at").toInstant());
                 }, seatId, until, from, room.id(), until, from, room.id(), until, from, from);

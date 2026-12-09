@@ -31,8 +31,8 @@ public class SeatService {
     record Room(String id, String name, String department, String building, Integer floor, String roomNumber) {}
     record Seat(String id, String roomId, String roomName, String label, String outlet,
                 String building, Integer floor, String roomNumber) {}
-    record Reservation(UUID id, String seatId, String roomId, String roomName, String seatLabel,
-                       LocalDate date, int startHour, int endHour, String status, UUID repairTicket, String cancelReason,
+    record Reservation(UUID id, String reference, String seatId, String roomId, String roomName, String seatLabel,
+                       LocalDate date, int startHour, int endHour, String status, UUID repairTicket, String repairReference, String cancelReason,
                        String building, Integer floor, String roomNumber) {}
     record DoorCode(String roomId, String roomName, LocalDate date, String code,
                     String building, Integer floor, String roomNumber) {}
@@ -45,10 +45,11 @@ public class SeatService {
 
     private static final Set<String> OUTLETS = Set.of("FIXED", "RAIL", "NONE");
     private static final String RESERVATIONS = """
-        SELECT b.id, b.seat_id, r.id AS room_id, r.name AS room_name, r.building, r.floor, r.room_number, s.label,
+        SELECT b.id, b.reference, ticket.reference AS repair_reference, b.seat_id, r.id AS room_id, r.name AS room_name, r.building, r.floor, r.room_number, s.label,
                b.starts_at, b.ends_at, b.checked_in_at, b.missed_at, b.repair_ticket
         FROM seat_reservation b JOIN seat_catalog s ON s.id = b.seat_id
         JOIN seat_room r ON r.id = s.room_id
+        LEFT JOIN repair_order ticket ON ticket.id = b.repair_ticket
         """;
     private final JdbcTemplate jdbc;
     private final IdentityAccounts accounts;
@@ -207,10 +208,10 @@ public class SeatService {
         else if (rs.getTimestamp("missed_at") != null) status = "MISSED";
         else if (rs.getTimestamp("checked_in_at") != null) status = "CHECKED_IN";
         else status = "RESERVED";
-        return new Reservation(rs.getObject("id",UUID.class), rs.getString("seat_id"), rs.getString("room_id"),
+        return new Reservation(rs.getObject("id",UUID.class), rs.getString("reference"), rs.getString("seat_id"), rs.getString("room_id"),
             rs.getString("room_name"), rs.getString("label"), start.toLocalDate(), start.getHour(),
             end.toLocalDate().equals(start.toLocalDate()) ? end.getHour() : 24,
-            status, repairTicket, repairTicket == null ? null : "场地维修",
+            status, repairTicket, rs.getString("repair_reference"), repairTicket == null ? null : "场地维修",
             rs.getString("building"), rs.getObject("floor", Integer.class), rs.getString("room_number"));
     }
 

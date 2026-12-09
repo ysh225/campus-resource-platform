@@ -2,9 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { ApiError, campusTimestamp, explain, post, request } from '../api'
 import { statusLabels, stepLabels, type RepairTicket } from './repair'
-import { roomAddress } from '../rooms'
+import RecordHeader from './RecordHeader.vue'
 
 type Action = 'assign' | 'start' | 'complete' | 'accept' | 'return'
+const stateTones = {
+  REPORTED: 'pending', ASSIGNED: 'pending', IN_PROGRESS: 'active', AWAITING_ACCEPTANCE: 'pending', CLOSED: 'success'
+} as const
 const props = defineProps<{ ticket: RepairTicket }>()
 const emit = defineEmits<{ updated: [RepairTicket]; reload: [string] }>()
 const action = ref<Action | null>(null)
@@ -90,10 +93,8 @@ async function submit() {
 
 <template>
   <article class="ticket">
-    <div class="booking-top">
-      <div><h3>{{ ticket.roomName }}</h3><span class="data-note">{{ roomAddress(ticket) }}</span></div>
-      <span class="badge" :class="{ done: ticket.status === 'CLOSED' }">{{ statusLabels[ticket.status] }}</span>
-    </div>
+    <RecordHeader :room-name="ticket.roomName" :location="ticket"
+      :status="statusLabels[ticket.status]" :tone="stateTones[ticket.status]" />
     <p class="description">{{ ticket.description }}</p>
     <dl class="facts">
       <div><dt>报修人</dt><dd>{{ ticket.reporter }}</dd></div>
@@ -104,22 +105,22 @@ async function submit() {
     </dl>
     <p v-if="ticket.evaluation" class="description">验收评价 · {{ ticket.evaluation }}</p>
     <p v-if="activeEscalation" class="overdue">{{ activeEscalation }}</p>
-    <details>
+    <details class="record-details">
       <summary>处理记录</summary>
-      <p class="data-note ticket-id">工单编号 {{ ticket.id }}</p>
+      <dl v-if="ticket.reference" class="record-references"><div><dt>维修单号</dt><dd>{{ ticket.reference }}</dd></div></dl>
       <ol class="timeline">
         <li v-for="(step, i) in ticket.steps" :key="i">
-          <strong>{{ stepLabels[step.action] || step.action }}</strong>
+          <strong>{{ stepLabels[step.action] || '工单进度更新' }}</strong>
           <span class="data-note">{{ step.actor === 'system' ? '系统' : step.actor }} · {{ campusTimestamp(step.at) }}</span>
           <p v-if="step.note" class="description">{{ step.note }}</p>
         </li>
       </ol>
     </details>
     <div v-if="!action && (ticket.canAssign || ticket.canStart || ticket.canComplete || ticket.canAccept)" class="actions">
-      <button v-if="ticket.canAssign" class="quiet" @click="open('assign')">{{ ticket.technician ? '改派人员' : '指派维修人员' }}</button>
-      <button v-if="ticket.canStart" class="quiet" @click="open('start')">开始维修</button>
-      <button v-if="ticket.canComplete" class="quiet" @click="open('complete')">登记完工</button>
-      <button v-if="ticket.canAccept" class="quiet" @click="open('accept')">验收通过</button>
+      <button v-if="ticket.canAssign" class="record-action" @click="open('assign')">{{ ticket.technician ? '改派人员' : '指派维修人员' }}</button>
+      <button v-if="ticket.canStart" class="record-action" @click="open('start')">开始维修</button>
+      <button v-if="ticket.canComplete" class="record-action" @click="open('complete')">登记完工</button>
+      <button v-if="ticket.canAccept" class="record-action" @click="open('accept')">验收通过</button>
       <button v-if="ticket.canAccept" class="quiet danger" @click="open('return')">退回返修</button>
     </div>
     <form v-if="action" class="ticket-form" @submit.prevent="submit">
@@ -157,7 +158,6 @@ async function submit() {
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 summary { color: var(--green); cursor: pointer; width: fit-content; }
-.ticket-id { margin: 12px 0 8px; }
 .timeline { display: grid; gap: 10px; margin: 0; padding-left: 1.5em; }
 .timeline li strong { margin-right: 10px; }
 .ticket-form { padding: 14px; border-radius: 8px; background: #f4f6f1; display: grid; gap: 12px; }

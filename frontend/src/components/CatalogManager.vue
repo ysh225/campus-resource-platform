@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { change, explain, outlets, request, type Outlet } from '../api'
+import { change, explain, outlets, post, request, type Outlet } from '../api'
 
 import { buildingNames, compareRooms, roomAddress, ROOMS_PER_PAGE, useRoomPages, type RoomOption } from '../rooms'
 import BuildingFilter from './BuildingFilter.vue'
@@ -68,9 +68,12 @@ function saveRoom() {
     error.value='请选择开放日，并将关闭时间设在开放时间之后。'; return
   }
   void action(async()=>{
-    const id=draft.id.trim()
-    await change(newRoom.value?'/manage/rooms':roomPath(id),newRoom.value?'POST':'PUT',
-      {...draft,id,name:draft.name.trim(),building:draft.building?.trim(),roomNumber:draft.roomNumber?.trim(),department:draft.department?.trim()||null,weekdays:[...draft.weekdays].sort()})
+    const payload = {...draft, id: draft.id || undefined, name: draft.name.trim(),
+      building: draft.building?.trim(), roomNumber: draft.roomNumber?.trim(),
+      department: draft.department?.trim() || null, weekdays: [...draft.weekdays].sort()}
+    let id = draft.id
+    if (newRoom.value) id = (await post<Space>('/manage/rooms', payload)).id
+    else await change(roomPath(id), 'PUT', payload)
     roomDraft.value=null
     await fetchRooms()
     const saved = rooms.value.find(room => room.id === id)
@@ -93,7 +96,7 @@ function saveSeat() {
     const base=roomPath(selectedRoom.value)+'/seats'
     const id=draft.id.trim()
     await change(newSeat.value ? base : base+'/'+encodeURIComponent(id),newSeat.value?'POST':'PUT',
-      {...draft,id,label:draft.label.trim()})
+      {...draft,id:id || undefined,label:draft.label.trim()})
     seatDraft.value=null
     await fetchSeats(selectedRoom.value)
     message.value='座位已保存'
@@ -117,7 +120,6 @@ onMounted(()=>action(fetchRooms))
   <form v-if="roomDraft" class="panel editor" @submit.prevent="saveRoom">
     <h2>{{ newRoom ? '登记教室' : '编辑教室' }}</h2>
     <div class="form-grid">
-      <label>教室编号<input v-model.trim="roomDraft.id" :readonly="!newRoom" required></label>
       <label>教室名称<input v-model.trim="roomDraft.name" required></label>
       <label>教学楼<input v-model.trim="roomDraft.building" required list="known-buildings" placeholder="如 教学楼A"></label>
       <datalist id="known-buildings"><option v-for="name in buildings" :key="name" :value="name" /></datalist>
@@ -135,7 +137,7 @@ onMounted(()=>action(fetchRooms))
     <div class="small-title"><h2>教室目录</h2><button class="quiet" :disabled="busy" @click="action(fetchRooms)">刷新</button></div>
     <BuildingFilter :rooms="rooms" :model-value="building" :disabled="busy" @update:model-value="filterBuilding" />
     <div v-if="visible.length" class="data-scroll"><table class="data-table"><thead><tr><th>教室</th><th>位置</th><th>院系</th><th>开放时间</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="room in visible" :key="room.id"><td>{{ room.name }}<br><small>{{room.id}}</small></td><td>{{ roomAddress(room) }}</td><td>{{room.department || '全校'}}</td>
+      <tbody><tr v-for="room in visible" :key="room.id"><td>{{ room.name }}</td><td>{{ roomAddress(room) }}</td><td>{{room.department || '全校'}}</td>
         <td>{{room.openHour}}:00–{{room.closeHour}}:00<br><small>周{{room.weekdays.map(i=>days[i-1]).join('、')}}</small></td>
         <td>{{room.retired?'已注销':room.enabled?'启用':'停用'}}</td>
         <td><div class="row-tools" v-if="!room.retired"><button class="quiet" :disabled="busy" :aria-pressed="selectedRoom===room.id" @click="selectedRoom=room.id">管理座位</button><button class="quiet" :disabled="busy" @click="editRoom(room)">编辑</button><button class="quiet danger" :disabled="busy" @click="retire('room',room.id,room.name)">注销</button></div></td></tr></tbody>
@@ -146,13 +148,13 @@ onMounted(()=>action(fetchRooms))
     <div class="small-title"><h2>座位目录</h2><button v-if="selectedRoom" class="quiet" :disabled="busy" @click="editSeat()">登记座位</button></div>
     <p v-if="selected" class="room-address">{{ selected.name }} · {{ roomAddress(selected) }}</p>
     <form v-if="seatDraft" class="editor" @submit.prevent="saveSeat">
-      <div class="form-grid"><label>座位编号<input v-model.trim="seatDraft.id" :readonly="!newSeat" required></label>
+      <div class="form-grid">
         <label>座位名称<input v-model.trim="seatDraft.label" required></label><label>插座类型<select v-model="seatDraft.outlet"><option v-for="(name,key) in outlets" :key="key" :value="key">{{name}}</option></select></label></div>
       <label class="choice"><input type="checkbox" v-model="seatDraft.enabled">启用座位</label>
       <div class="actions"><button class="primary" :disabled="busy">保存座位</button><button class="quiet" type="button" @click="seatDraft=null">取消</button></div>
     </form>
-    <div v-if="seats.length" class="data-scroll"><table class="data-table"><thead><tr><th>座位</th><th>编号</th><th>插座</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="seat in seats" :key="seat.id"><td>{{seat.label}}</td><td>{{seat.id}}</td><td>{{outlets[seat.outlet]}}</td><td>{{seat.retired?'已注销':seat.enabled?'启用':'停用'}}</td>
+    <div v-if="seats.length" class="data-scroll"><table class="data-table"><thead><tr><th>座位</th><th>插座</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody><tr v-for="seat in seats" :key="seat.id"><td>{{seat.label}}</td><td>{{outlets[seat.outlet]}}</td><td>{{seat.retired?'已注销':seat.enabled?'启用':'停用'}}</td>
         <td><div v-if="!seat.retired" class="row-tools"><button class="quiet" :disabled="busy" @click="editSeat(seat)">编辑</button><button class="quiet danger" :disabled="busy" @click="retire('seat',seat.id,seat.label)">注销</button></div></td></tr></tbody></table></div>
     <p v-else-if="!busy && !error" class="data-note">暂无座位</p>
   </section>

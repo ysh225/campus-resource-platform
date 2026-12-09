@@ -12,12 +12,15 @@ import {
   type User
 } from '../api'
 import RoomPicker from './RoomPicker.vue'
-import { roomAddress, type RoomLocation, type RoomOption } from '../rooms'
+import type { RoomLocation, RoomOption } from '../rooms'
+import RecordHeader from './RecordHeader.vue'
+import RecordSchedule from './RecordSchedule.vue'
 
 type State = 'DEPT_PENDING' | 'VENUE_PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED'
 type Step = { action: string; actor: string; at: string; reason: string | null }
 type Application = RoomLocation & {
   id: string
+  reference: string
   roomId: string
   roomName: string
   applicant: string
@@ -44,6 +47,9 @@ const states: Record<State, string> = {
   REJECTED: '已驳回',
   EXPIRED: '超时已撤销'
 }
+const stateTones = {
+  DEPT_PENDING: 'pending', VENUE_PENDING: 'pending', APPROVED: 'success', REJECTED: 'danger', EXPIRED: 'neutral'
+} as const
 const actions: Record<string, string> = {
   SUBMITTED: '提交申请',
   DEPT_APPROVED: '初审通过',
@@ -233,23 +239,18 @@ onMounted(() => {
       {{ queue === 'todo' ? '暂无待审申请' : '暂无申请记录' }}
     </p>
     <article v-for="row in visible" :key="row.id" class="application-row">
-      <div class="small-title">
-        <h3>{{ row.roomName }}</h3>
-        <span class="badge" :class="{ done: row.status === 'APPROVED' }">{{
-          states[row.status] || row.status
-        }}</span>
-      </div>
-      <p class="data-note">{{ roomAddress(row) }}</p>
-      <p>{{ row.date }}　{{ hourLabel(row.startHour) }}–{{ hourLabel(row.endHour) }}　{{ row.applicant }}</p>
-      <p>{{ row.purpose }}</p>
-      <p v-if="row.reason" class="data-note">{{ row.reason }}</p>
-      <details class="history-trail">
+      <RecordHeader :room-name="row.roomName" :location="row" :status="states[row.status]" :tone="stateTones[row.status]" />
+      <RecordSchedule :date="row.date" :start-hour="row.startHour" :end-hour="row.endHour" />
+      <p class="record-purpose">{{ row.purpose }}</p>
+      <p v-if="canReview" class="data-note">申请人　{{ row.applicant }}</p>
+      <p v-if="row.reason" class="record-note">{{ row.reason }}</p>
+      <details class="history-trail record-details">
         <summary>审批记录</summary>
-        <p class="data-note">申请编号　{{ row.id }}</p>
+        <dl v-if="row.reference" class="record-references"><div><dt>申请单号</dt><dd>{{ row.reference }}</dd></div></dl>
         <p class="data-note" v-if="row.deadline">审批截止　{{ campusTimestamp(row.deadline) }}</p>
         <ol>
           <li v-for="(s, i) in row.steps" :key="i">
-            <strong>{{ actions[s.action] || s.action }}</strong> · {{ s.actor }} · {{ campusTimestamp(s.at)
+            <strong>{{ actions[s.action] || '申请进度更新' }}</strong> · {{ s.actor === 'system' ? '系统' : s.actor }} · {{ campusTimestamp(s.at)
             }}<span v-if="s.reason"> · {{ s.reason }}</span>
           </li>
         </ol>
