@@ -122,3 +122,12 @@ input::placeholder { color: #738277; }
 .danger { color:#9a3826; }
 .small-title { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .field-input { font:inherit; resize:vertical; min-height:80px; padding:10px; border:1px solid #b8c6bb; border-radius:7px; width:100%; }
+
+.room-address { color:var(--muted); font-size:.9rem; line-height:1.5; margin-top:2px; }
+.room-pages { display:flex; justify-content:center; align-items:center; gap:14px; flex-wrap:wrap; }
+.room-pages span { color:var(--muted); font-size:.86rem; font-variant-numeric:tabular-nums; }
+.room-pages button:disabled { color:#737d76; text-decoration:none; }
+.room-picker { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:10px 14px; align-items:end; width:100%; }
+.room-picker .room-pages { grid-column:1/-1; }
+.display-panel .room-picker { max-width:620px; }
+@media (max-width:550px) { .room-picker { grid-template-columns:minmax(0,1fr); } }

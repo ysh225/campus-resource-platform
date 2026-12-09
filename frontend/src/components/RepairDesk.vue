@@ -3,10 +3,12 @@ import { computed, onMounted, ref } from 'vue'
 import { explain, post, request, type User } from '../api'
 import { statusLabels, type RepairStatus, type RepairTicket } from './repair'
 import RepairCard from './RepairCard.vue'
+import RoomPicker from './RoomPicker.vue'
+import type { RoomOption } from '../rooms'
 
 const props = defineProps<{ user: User }>()
 const tickets = ref<RepairTicket[]>([])
-const rooms = ref<{ id: string; name: string }[]>([])
+const rooms = ref<RoomOption[]>([])
 const creating = ref(false)
 const saving = ref(false)
 const loading = ref(false)
@@ -51,8 +53,8 @@ async function openReport() {
   loadingRooms.value = true
   formError.value = notice.value = ''
   try {
-    rooms.value = await request<{ id: string; name: string }[]>('/repairs/rooms')
-    if (!rooms.value.some(room => room.id === roomId.value)) roomId.value = rooms.value[0]?.id || ''
+    rooms.value = await request<RoomOption[]>('/repairs/rooms')
+    if (!rooms.value.some(room => room.id === roomId.value)) roomId.value = ''
   } catch (error) {
     formError.value = explain(error)
     rooms.value = []
@@ -99,12 +101,8 @@ onMounted(() => refresh())
   </div>
 
   <form v-if="creating" class="panel editor" @submit.prevent="submit">
-    <label>报修教室
-      <select v-model="roomId" required :disabled="loadingRooms || saving">
-        <option v-if="!rooms.length" value="">{{ loadingRooms ? '正在读取教室…' : '暂无可报修教室' }}</option>
-        <option v-for="room in rooms" :key="room.id" :value="room.id">{{ room.name }}</option>
-      </select>
-    </label>
+    <RoomPicker v-model="roomId" :rooms="rooms" label="报修教室" :disabled="loadingRooms || saving" />
+    <p v-if="loadingRooms" role="status">正在读取教室…</p>
     <label>故障描述
       <textarea v-model="description" class="field-input" required maxlength="500" rows="3" :disabled="saving"></textarea>
     </label>

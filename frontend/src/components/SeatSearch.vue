@@ -2,13 +2,17 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ApiError, explain, hourLabel, outlets, post, request, type Booking, type CampusTime, type Outlet, type Room, type Seat } from '../api'
 
+import { compareRooms, roomAddress, useRoomPages } from '../rooms'
+import BuildingFilter from './BuildingFilter.vue'
+import RoomPagination from './RoomPagination.vue'
+
 const emit = defineEmits<{ booked: [] }>()
 const rooms = ref<Room[]>([])
 const campus = ref<CampusTime | null>(null)
 const date = ref('')
 const start = ref(8)
 const duration = ref(1)
-const roomId = ref('')
+const building = ref<string | null>('')
 const outlet = ref<Outlet | ''>('')
 const seats = ref<Seat[]>([])
 const selected = ref<Seat | null>(null)
@@ -20,9 +24,26 @@ const saving = ref(false)
 let revision = 0
 const end = computed(() => start.value + duration.value)
 const hours = Array.from({length: 24}, (_, i) => i)
-const groups = computed(() => rooms.value.map(room => ({
-  room, seats: seats.value.filter(seat => seat.roomId === room.id),
-})).filter(group => group.seats.length > 0))
+const groups = computed(() => {
+  const byRoom = new Map<string, Seat[]>()
+  for (const seat of seats.value) {
+    const group = byRoom.get(seat.roomId)
+    if (group) group.push(seat)
+    else byRoom.set(seat.roomId, [seat])
+  }
+  return rooms.value
+    .filter(room => byRoom.has(room.id) && (building.value === '' || room.building === building.value))
+    .sort(compareRooms)
+    .map(room => ({ room, seats: byRoom.get(room.id)! }))
+})
+const seatCount = computed(() => groups.value.reduce((sum, group) => sum + group.seats.length, 0))
+const { page, count, visible } = useRoomPages(groups)
+
+function choosePage(next: number) {
+  page.value = next
+  selected.value = null
+  bookingError.value = ''
+}
 const nextDay = (day: string) => new Date(Date.parse(day + 'T12:00:00Z') + 86400000).toISOString().slice(0,10)
 
 async function prepare() {
@@ -40,6 +61,7 @@ async function prepare() {
 async function findSeats() {
   const active = ++revision
   selected.value = null
+  page.value = 1
   seats.value = []
   searchError.value = ''
   loading.value = false
@@ -47,7 +69,7 @@ async function findSeats() {
   if (end.value > 24) { searchError.value = '请选择同一天内的时段。'; return }
   loading.value = true
   const q = new URLSearchParams({ date: date.value, startHour: String(start.value), endHour: String(end.value) })
-  if (roomId.value) q.set('roomId', roomId.value)
+  if (building.value) q.set('building', building.value)
   if (outlet.value) q.set('outlet', outlet.value)
   try {
     const result = await request<Seat[]>('/seats?' + q)
@@ -56,7 +78,7 @@ async function findSeats() {
     if (active === revision) searchError.value = explain(e)
   } finally { if (active === revision) loading.value = false }
 }
-watch([campus, date, start, duration, roomId, outlet], () => { bookingError.value = ''; void findSeats() })
+watch([campus, date, start, duration, building, outlet], () => { bookingError.value = ''; void findSeats() })
 
 async function reserve() {
   if (!selected.value || saving.value) return
@@ -85,18 +107,19 @@ onMounted(prepare)
           <label>开始时间<select v-model.number="start"><option v-for="hour in hours" :key="hour" :value="hour">{{ hourLabel(hour) }}</option></select></label>
           <label>时长<select v-model.number="duration"><option v-for="h in campus.maxHours" :key="h" :value="h">{{ h }} 小时</option></select></label>
         </div>
-        <label>教室<select v-model="roomId"><option value="">全部教室</option><option v-for="r in rooms" :key="r.id" :value="r.id">{{ r.name }}</option></select></label>
+        <BuildingFilter v-model="building" :rooms="rooms" />
         <label>插座<select v-model="outlet"><option value="">全部类型</option><option v-for="(text,k) in outlets" :key="k" :value="k">{{ text }}</option></select></label>
       </fieldset>
     </aside>
     <section class="panel results">
-      <div class="section-head"><h2>可预约座位</h2><span v-if="!loading && !searchError && date">{{ seats.length }} 个</span></div>
+      <div class="section-head"><h2>可预约座位</h2><span v-if="!loading && !searchError && date">{{ groups.length }} 间教室 · {{ seatCount }} 个座位</span></div>
       <p v-if="loading" role="status" class="state">正在查找座位…</p>
       <p v-else-if="searchError" role="alert" class="state">{{ searchError }} <button class="quiet" @click="findSeats">重试</button></p>
       <p v-else-if="!date" class="state">请选择预约日期。</p>
-      <p v-else-if="!seats.length" class="state">当前条件下没有可预约座位，可更换时段或教室。</p>
-      <div v-for="g in groups" :key="g.room.id" class="room-group">
+      <p v-else-if="!seatCount" class="state">当前条件下没有可预约座位，可更换时段或教学楼。</p>
+      <div v-for="g in visible" :key="g.room.id" class="room-group">
         <h3>{{ g.room.name }}</h3>
+        <p class="room-address">{{ roomAddress(g.room) }}</p>
         <div class="seat-grid">
           <button v-for="s in g.seats" :key="s.id" class="seat" :disabled="saving" :aria-pressed="selected?.id === s.id"
             :aria-label="g.room.name + ' ' + s.label + ' ' + outlets[s.outlet]" @click="selected = s; bookingError = ''">
@@ -104,9 +127,10 @@ onMounted(prepare)
           </button>
         </div>
       </div>
+      <RoomPagination :page="page" :count="count" :disabled="saving" @update:page="choosePage" />
       <p v-if="bookingError" class="alert" role="alert">{{ bookingError }}</p>
-      <div v-if="seats.length" class="action-row">
-        <div v-if="selected" class="summary"><strong>{{ selected.roomName }} · {{ selected.label }}</strong><span>{{ date }}　{{ hourLabel(start) }}–{{ hourLabel(end) }}</span></div>
+      <div v-if="seatCount" class="action-row">
+        <div v-if="selected" class="summary"><strong>{{ selected.roomName }} · {{ selected.label }}</strong><span>{{ roomAddress(selected) }}</span><span>{{ date }}　{{ hourLabel(start) }}–{{ hourLabel(end) }}</span></div>
         <span v-else class="muted">请选择座位</span>
         <button class="primary" :disabled="!selected || saving" @click="reserve">{{ saving ? '预约中…' : '确认预约' }}</button>
       </div>

@@ -25,7 +25,10 @@ public class RoomOccupancy {
             int openHour,
             int closeHour,
             List<Integer> weekdays,
-            boolean enabled) {}
+            boolean enabled,
+            String building,
+            Integer floor,
+            String roomNumber) {}
 
     private final JdbcTemplate db;
     private final Clock clock;
@@ -43,12 +46,15 @@ public class RoomOccupancy {
                 rs.getInt("open_hour"),
                 rs.getInt("close_hour"),
                 SeatMaintenance.days(rs.getInt("weekdays")),
-                rs.getBoolean("enabled") && !rs.getBoolean("retired"));
+                rs.getBoolean("enabled") && !rs.getBoolean("retired"),
+                rs.getString("building"),
+                rs.getObject("floor", Integer.class),
+                rs.getString("room_number"));
     }
 
     public List<RoomInfo> catalog() {
         // The approval history can still include rooms which have since been archived.
-        return db.query("SELECT * FROM seat_room ORDER BY name,id", this::map);
+        return db.query("SELECT * FROM seat_room ORDER BY building,floor,room_number,name,id", this::map);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { explain, hourLabel, post, request, type Booking, type CampusTime } from '../api'
+import { roomAddress } from '../rooms'
+
 const bookings = ref<Booking[]>([])
 const clock = ref<CampusTime | null>(null)
 const now = ref(0)
@@ -92,6 +94,7 @@ onUnmounted(() => window.clearInterval(timer))
   <p v-if="message" class="feedback" role="status">{{ message }}</p>
   <form v-if="reusing" class="panel editor" @submit.prevent="rebook">
     <h2>再次预约 · {{ reusing.roomName }} {{ reusing.seatLabel }}</h2>
+    <p class="room-address">{{ roomAddress(reusing) }}</p>
     <div class="form-grid"><label>新预约日期<input type="date" v-model="reuseDate" :min="clock?.date" required></label>
     <label>新开始整点<input type="number" min="0" max="23" v-model.number="reuseHour" required></label>
     <label>预约小时数<input type="number" min="1" :max="Math.min(clock?.maxHours || 4, 24 - reuseHour)" v-model.number="reuseHours" required></label></div>
@@ -104,6 +107,7 @@ onUnmounted(() => window.clearInterval(timer))
     <p v-else-if="!items.length" class="state">{{ filter==='missed' ? '暂无违约记录' : '暂无预约记录' }}</p>
     <article v-for="b in items" v-else :key="b.id" class="booking">
       <div class="booking-top"><h2>{{ b.roomName }} · {{ b.seatLabel }}</h2><span class="badge" :class="{ done: b.status === 'CHECKED_IN' }">{{ bookingStatus(b) }}</span></div>
+      <p class="room-address">{{ roomAddress(b) }}</p>
       <p class="booking-time">{{ b.date }}　{{ hourLabel(b.startHour) }}–{{ hourLabel(b.endHour) }}</p>
       <div v-if="b.status === 'CANCELLED_REPAIR'" class="data-note">
         <p>{{ b.cancelReason || '场地维修' }}，本次免记违约。</p>

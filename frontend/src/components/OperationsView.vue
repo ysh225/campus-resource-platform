@@ -2,17 +2,28 @@
 import { computed, onMounted, ref } from 'vue'
 import { campusDate, campusTimestamp, change, explain, request, type CampusTime } from '../api'
 
+import { compareRooms, roomAddress, useRoomPages, type RoomLocation } from '../rooms'
+import BuildingFilter from './BuildingFilter.vue'
+import RoomPagination from './RoomPagination.vue'
+
 const props=defineProps<{settings:boolean; stats:boolean}>()
-type Stats={roomId:string;roomName:string;reservations:number;checkedIn:number;violations:number;cancelled:number}
+type Stats=RoomLocation & {roomId:string;roomName:string;reservations:number;checkedIn:number;violations:number;cancelled:number}
 const date=ref(campusDate()), rows=ref<Stats[]>([]), max=ref<number|null>(null)
-const selectedRoom=ref('')
-const visibleRows=computed(()=>selectedRoom.value ? rows.value.filter(row=>row.roomId===selectedRoom.value) : rows.value)
+const building = ref<string | null>('')
+const rooms = computed(() => rows.value.map(row => ({ ...row, id: row.roomId, name: row.roomName })).sort(compareRooms))
+const listed = computed(() => rooms.value.filter(row => building.value === '' || row.building === building.value))
+const { page, count, visible } = useRoomPages(listed)
+function filterBuilding(value: string | null) {
+  building.value = value
+  page.value = 1
+}
 const error=ref(''), saveError=ref(''), notice=ref(''), loading=ref(false), busy=ref(false)
 async function fetchStats() {
   loading.value=true; error.value=''
   try {
     rows.value=await request<Stats[]>('/operations/seat-stats?'+new URLSearchParams({date:date.value}))
-    if (!rows.value.some(row=>row.roomId===selectedRoom.value)) selectedRoom.value=''
+    if (!listed.value.length) building.value = ''
+    page.value = 1
   }
   catch(e){ rows.value=[]; error.value=explain(e) } finally {loading.value=false}
 }
@@ -68,11 +79,12 @@ onMounted(async()=>{
   <section v-if="stats" class="panel editor">
     <h2>座位使用统计</h2>
     <form class="actions" @submit.prevent="fetchStats"><label>统计日期<input v-model="date" type="date" required></label>
-      <label>统计教室<select v-model="selectedRoom"><option value="">全部教室</option><option v-for="row in rows" :key="row.roomId" :value="row.roomId">{{row.roomName}}</option></select></label><button class="primary" :disabled="loading">查询统计</button></form>
+      <BuildingFilter :model-value="building" :rooms="rooms" @update:model-value="filterBuilding" /><button class="primary" :disabled="loading">查询统计</button></form>
     <p v-if="error" class="alert" role="alert">{{error}}</p><p v-else-if="loading" class="data-note">正在查询…</p>
-    <div v-else-if="visibleRows.length" class="data-scroll"><table class="data-table"><thead><tr><th>教室</th><th>预约数</th><th>签到数</th><th>违约数</th><th>取消数</th></tr></thead>
-    <tbody><tr v-for="row in visibleRows" :key="row.roomId"><td>{{row.roomName}}</td><td>{{row.reservations}}</td><td>{{row.checkedIn}}</td><td>{{row.violations}}</td><td>{{row.cancelled}}</td></tr></tbody></table></div>
+    <div v-else-if="visible.length" class="data-scroll"><table class="data-table"><thead><tr><th>教室</th><th>预约数</th><th>签到数</th><th>违约数</th><th>取消数</th></tr></thead>
+    <tbody><tr v-for="row in visible" :key="row.roomId"><td>{{row.roomName}}<br><small>{{ roomAddress(row) }}</small></td><td>{{row.reservations}}</td><td>{{row.checkedIn}}</td><td>{{row.violations}}</td><td>{{row.cancelled}}</td></tr></tbody></table></div>
     <p v-else class="data-note">当日无统计记录</p>
+    <RoomPagination :page="page" :count="count" :disabled="loading" @update:page="page=$event" />
   </section>
   <section v-if="stats" class="panel editor">
     <h2>座位占用来源</h2>

@@ -156,7 +156,7 @@ class ApplicationWorkflowTests {
                 HttpStatus.FORBIDDEN,
                 () ->
                         flow.submit(
-                                student,
+                                dept,
                                 new ApplicationWorkflow.Submission(room, DAY, 15, 16, "活动")));
         assertThat(flow.list(other)).isEmpty();
         blocked(HttpStatus.NOT_FOUND, () -> approve(other, request.id()));
@@ -178,6 +178,49 @@ class ApplicationWorkflowTests {
                                 Integer.class,
                                 "room-app:" + request.id() + ":APPROVED"))
                 .isOne();
+    }
+
+    @Test
+    void studentCanApplyDirectlyWithinTheirDepartmentAndMustStillAwaitBothReviews() {
+        String visitor = account("visitor-" + room, "STUDENT", "ART");
+        var form = new ApplicationWorkflow.Submission(room, DAY, 14, 16, "学生研讨");
+        assertThat(flow.choices(student)).extracting(ApplicationWorkflow.RoomChoice::id).contains(room);
+        assertThat(flow.choices(visitor)).extracting(ApplicationWorkflow.RoomChoice::id).doesNotContain(room);
+        blocked(HttpStatus.FORBIDDEN, () -> flow.submit(visitor, form));
+
+        var request = flow.submit(student, form);
+        assertThat(request.applicant()).isEqualTo(student);
+        assertThat(request.status()).isEqualTo("DEPT_PENDING");
+        assertThat(flow.list(student)).extracting(ApplicationWorkflow.View::id).contains(request.id());
+        blocked(HttpStatus.FORBIDDEN, () -> approve(student, request.id()));
+        assertThat(approve(dept, request.id()).status()).isEqualTo("VENUE_PENDING");
+        assertThat(approve(venue, request.id()).status()).isEqualTo("APPROVED");
+    }
+
+    @Test
+    void roomChoicesReflectDirectoryWhileSubmittedApplicationsKeepTheirLocation() {
+        // A legacy classroom can acquire its address after an application was filed.
+        var legacy = submit(11, 12);
+        String building = "教学楼-" + room;
+        db.update("INSERT INTO seat_building(name) VALUES (?)", building);
+        db.update("UPDATE seat_room SET building=?, floor=2, room_number='B102' WHERE id=?", building, room);
+        var location = flow.choices(student).stream().filter(it -> it.id().equals(room)).findFirst().orElseThrow();
+        assertThat(location.building()).isEqualTo(building);
+        assertThat(location.floor()).isEqualTo(2);
+        assertThat(location.roomNumber()).isEqualTo("B102");
+        assertThat(flow.list(applicant)).filteredOn(it -> it.id().equals(legacy.id())).singleElement()
+                .extracting(ApplicationWorkflow.View::roomNumber).isEqualTo("B102");
+
+        var submitted = flow.submit(student, new ApplicationWorkflow.Submission(room, DAY, 14, 15, "读书会"));
+        db.update("UPDATE seat_room SET room_number='B202' WHERE id=?", room);
+        var reviewed = approve(dept, submitted.id());
+        assertThat(reviewed.building()).isEqualTo(building);
+        assertThat(reviewed.floor()).isEqualTo(2);
+        assertThat(reviewed.roomNumber()).isEqualTo("B102");
+        assertThat(flow.list(student)).filteredOn(it -> it.id().equals(submitted.id())).singleElement()
+                .extracting(ApplicationWorkflow.View::roomNumber).isEqualTo("B102");
+        assertThat(flow.choices(student)).filteredOn(it -> it.id().equals(room)).singleElement()
+                .extracting(ApplicationWorkflow.RoomChoice::roomNumber).isEqualTo("B202");
     }
 
     @Test

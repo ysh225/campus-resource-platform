@@ -101,7 +101,7 @@ ON CONFLICT DO NOTHING
         conflict(() -> admin.retireRoom("hold-manager", room));
         var narrowed =
                 new SeatMaintenance.Room(
-                        room, "整室验证", null, 10, 22, List.of(1, 2, 3, 4, 5, 6, 7), true, false);
+                        room, "整室验证", null, 10, 22, List.of(1, 2, 3, 4, 5, 6, 7), true, false, null, null, null);
         conflict(() -> admin.saveRoom("hold-manager", room, narrowed, false));
         tx.executeWithoutResult(t -> occupancy.release(room, first));
         tx.executeWithoutResult(t -> occupancy.release(room, first));

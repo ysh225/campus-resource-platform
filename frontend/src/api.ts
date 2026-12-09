@@ -1,14 +1,16 @@
+import type { RoomLocation, RoomOption } from './rooms'
+
 export type User = { username: string; displayName: string; department: string; role: string; permissions: string[] }
-export type Room = { id: string; name: string; department: string | null }
+export type Room = RoomOption & { department: string | null }
 export type Outlet = 'FIXED' | 'RAIL' | 'NONE'
-export type Seat = { id: string; roomId: string; roomName: string; label: string; outlet: Outlet }
-export type Booking = {
+export type Seat = RoomLocation & { id: string; roomId: string; roomName: string; label: string; outlet: Outlet }
+export type Booking = RoomLocation & {
   id: string; seatId: string; roomId: string; roomName: string; seatLabel: string
   date: string; startHour: number; endHour: number; status: 'RESERVED' | 'CHECKED_IN' | 'MISSED' | 'CANCELLED_REPAIR'
   repairTicket: string | null; cancelReason: string | null
 }
 export type CampusTime = { now: string; date: string; hour: number; minute: number; maxHours: number; fixed: boolean; canBookCurrentHour: boolean }
-export type DailyCode = { roomId: string; roomName: string; date: string; code: string }
+export type DailyCode = RoomLocation & { roomId: string; roomName: string; date: string; code: string }
 export const outlets: Record<Outlet, string> = { FIXED: '固定插座', RAIL: '导轨插座', NONE: '无插座' }
 export const hourLabel = (hour: number) => String(hour).padStart(2, '0') + ':00'
 

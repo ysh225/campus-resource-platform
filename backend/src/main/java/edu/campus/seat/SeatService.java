@@ -28,11 +28,14 @@ import static edu.campus.seat.SeatTime.CAMPUS_ZONE;
 
 @Service
 public class SeatService {
-    record Room(String id, String name, String department) {}
-    record Seat(String id, String roomId, String roomName, String label, String outlet) {}
+    record Room(String id, String name, String department, String building, Integer floor, String roomNumber) {}
+    record Seat(String id, String roomId, String roomName, String label, String outlet,
+                String building, Integer floor, String roomNumber) {}
     record Reservation(UUID id, String seatId, String roomId, String roomName, String seatLabel,
-                       LocalDate date, int startHour, int endHour, String status, UUID repairTicket, String cancelReason) {}
-    record DoorCode(String roomId, String roomName, LocalDate date, String code) {}
+                       LocalDate date, int startHour, int endHour, String status, UUID repairTicket, String cancelReason,
+                       String building, Integer floor, String roomNumber) {}
+    record DoorCode(String roomId, String roomName, LocalDate date, String code,
+                    String building, Integer floor, String roomNumber) {}
     record CampusTime(LocalDate date, int hour, int minute, int maxHours, boolean fixed,
                       Instant now, boolean canBookCurrentHour) {}
     private record Candidate(Seat seat, String department) {}
@@ -42,7 +45,7 @@ public class SeatService {
 
     private static final Set<String> OUTLETS = Set.of("FIXED", "RAIL", "NONE");
     private static final String RESERVATIONS = """
-        SELECT b.id, b.seat_id, r.id AS room_id, r.name AS room_name, s.label,
+        SELECT b.id, b.seat_id, r.id AS room_id, r.name AS room_name, r.building, r.floor, r.room_number, s.label,
                b.starts_at, b.ends_at, b.checked_in_at, b.missed_at, b.repair_ticket
         FROM seat_reservation b JOIN seat_catalog s ON s.id = b.seat_id
         JOIN seat_room r ON r.id = s.room_id
@@ -88,10 +91,15 @@ public class SeatService {
     List<Room> rooms(String user) {
         var account = accounts.requireAccount(user);
         var rights = access.snapshot(user);
-        return jdbc.query("SELECT id, name, department FROM seat_room WHERE enabled AND NOT retired ORDER BY name,id",
-            (rs,n) -> new Room(rs.getString("id"),rs.getString("name"),rs.getString("department"))).stream()
+        return jdbc.query("SELECT * FROM seat_room WHERE enabled AND NOT retired ORDER BY building,floor,room_number,name,id",
+            this::mapRoom).stream()
             .filter(r -> ((r.department == null || r.department.equals(account.department()))
                     && rights.allows("SEAT_BOOK",r.id,r.department)) || rights.allows("ROOM_MANAGE",r.id,r.department)).toList();
+    }
+
+    private Room mapRoom(ResultSet row, int index) throws SQLException {
+        return new Room(row.getString("id"), row.getString("name"), row.getString("department"),
+                row.getString("building"), row.getObject("floor", Integer.class), row.getString("room_number"));
     }
 
     private String studentDepartment(String user) {
@@ -112,26 +120,32 @@ public class SeatService {
     }
 
     List<Seat> search(String user, LocalDate date, Integer start, Integer end, String roomId, String outlet) {
+        return search(user, date, start, end, roomId, outlet, null);
+    }
+
+    List<Seat> search(String user, LocalDate date, Integer start, Integer end, String roomId, String outlet, String building) {
         String dept = studentDepartment(user);
         Slot slot = slot(date, start, end);
         if (outlet != null && !OUTLETS.contains(outlet)) throw bad("插座类型无效");
         var rights = access.snapshot(user);
         return jdbc.query("""
-            SELECT s.id, s.label, s.outlet, r.id AS room_id, r.name, r.department
+            SELECT s.id, s.label, s.outlet, r.id AS room_id, r.name, r.department, r.building, r.floor, r.room_number
             FROM seat_catalog s JOIN seat_room r ON r.id=s.room_id
             WHERE r.enabled AND s.enabled AND NOT r.retired AND NOT s.retired AND (r.weekdays & ?) <> 0 AND (r.department IS NULL OR r.department=?)
               AND r.open_hour<=? AND r.close_hour>=?
               AND (CAST(? AS text) IS NULL OR r.id=?) AND (CAST(? AS text) IS NULL OR s.outlet=?)
+              AND (CAST(? AS text) IS NULL OR r.building=?)
               AND NOT EXISTS (SELECT 1 FROM seat_reservation b
                               WHERE b.seat_id=s.id AND b.missed_at IS NULL AND b.repair_ticket IS NULL
                                 AND b.starts_at<? AND b.ends_at>?)
               AND NOT EXISTS (SELECT 1 FROM seat_repair_block x WHERE x.room_id=r.id AND x.released_at IS NULL)
               AND NOT EXISTS (SELECT 1 FROM seat_room_hold h WHERE h.room_id=r.id AND h.released_at IS NULL
                               AND h.starts_at<? AND h.ends_at>?)
-            ORDER BY r.name, s.label, s.id
+            ORDER BY r.building, r.floor, r.room_number, r.name, r.id, s.label, s.id
             """, (rs,row) -> new Candidate(new Seat(rs.getString("id"), rs.getString("room_id"), rs.getString("name"),
-                                      rs.getString("label"), rs.getString("outlet")),rs.getString("department")),
-            (1 << (date.getDayOfWeek().getValue()-1)), dept, start, end, roomId, roomId, outlet, outlet, Timestamp.from(slot.end), Timestamp.from(slot.start),
+                                      rs.getString("label"), rs.getString("outlet"), rs.getString("building"),
+                                      rs.getObject("floor", Integer.class), rs.getString("room_number")),rs.getString("department")),
+            (1 << (date.getDayOfWeek().getValue()-1)), dept, start, end, roomId, roomId, outlet, outlet, building, building, Timestamp.from(slot.end), Timestamp.from(slot.start),
             Timestamp.from(slot.end), Timestamp.from(slot.start))
             .stream().filter(row -> rights.allows("SEAT_BOOK",row.seat.roomId,row.department))
             .map(Candidate::seat).toList();
@@ -196,14 +210,15 @@ public class SeatService {
         return new Reservation(rs.getObject("id",UUID.class), rs.getString("seat_id"), rs.getString("room_id"),
             rs.getString("room_name"), rs.getString("label"), start.toLocalDate(), start.getHour(),
             end.toLocalDate().equals(start.toLocalDate()) ? end.getHour() : 24,
-            status, repairTicket, repairTicket == null ? null : "场地维修");
+            status, repairTicket, repairTicket == null ? null : "场地维修",
+            rs.getString("building"), rs.getObject("floor", Integer.class), rs.getString("room_number"));
     }
 
     @Transactional
     public DoorCode displayCode(String user, String roomId) {
         List<Room> rooms = jdbc.query("""
-            SELECT id,name,department FROM seat_room WHERE id=? AND enabled AND NOT retired FOR UPDATE
-            """, (rs,n) -> new Room(rs.getString(1),rs.getString(2),rs.getString(3)), roomId);
+            SELECT * FROM seat_room WHERE id=? AND enabled AND NOT retired FOR UPDATE
+            """, this::mapRoom, roomId);
         if (rooms.isEmpty()) throw forbidden();
         Room room = rooms.getFirst();
         access.require(user,"ROOM_MANAGE",room.id,room.department);
@@ -211,10 +226,10 @@ public class SeatService {
         while (true) {
             var existing = jdbc.queryForList("SELECT code FROM seat_room_code WHERE room_id=? AND day=?",
                 String.class, roomId, day);
-            if (!existing.isEmpty()) return new DoorCode(roomId,room.name,day,existing.getFirst());
+            if (!existing.isEmpty()) return new DoorCode(roomId,room.name,day,existing.getFirst(),room.building,room.floor,room.roomNumber);
             String code = "%08X".formatted(random.nextInt());
             if (jdbc.update("INSERT INTO seat_room_code(room_id,day,code) VALUES (?,?,?) ON CONFLICT DO NOTHING",
-                    roomId,day,code) == 1) return new DoorCode(roomId,room.name,day,code);
+                    roomId,day,code) == 1) return new DoorCode(roomId,room.name,day,code,room.building,room.floor,room.roomNumber);
         }
     }
 

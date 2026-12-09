@@ -247,7 +247,7 @@ class SeatServiceTest {
         jdbc.update("INSERT INTO access_role_permission VALUES ('seat-suite-catalog','ROOM_MANAGE') ON CONFLICT DO NOTHING");
         jdbc.update("INSERT INTO access_grant(username,role_name,scope,scope_value) VALUES ('test-room','seat-suite-catalog','DEPARTMENT','CS') ON CONFLICT DO NOTHING");
         jdbc.update("INSERT INTO access_grant(username,role_name,scope,scope_value) VALUES ('test-room','系统管理员','ALL','') ON CONFLICT DO NOTHING");
-        var room=new SeatMaintenance.Room(id,"系馆","CS",8,18,List.of(DAY.getDayOfWeek().getValue()),true,false);
+        var room=new SeatMaintenance.Room(id,"系馆","CS",8,18,List.of(DAY.getDayOfWeek().getValue()),true,false,"系馆",1,id);
         maintenance.saveRoom("test-room",id,room,true);
         maintenance.saveSeat("test-room",id,id+"-seat",new SeatMaintenance.Seat(id+"-seat","窗边","FIXED",true,false),true);
         assertEquals(1,seats.search("test-s1",DAY,11,12,id,"FIXED").size());
@@ -273,6 +273,50 @@ class SeatServiceTest {
             jdbc.update("DELETE FROM seat_room WHERE id=?",id);
             jdbc.update("DELETE FROM access_grant WHERE username='test-room' AND role_name IN('seat-suite-catalog','系统管理员')");
         }
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void buildingFilterKeepsRoomScopeAndAddressesSurviveLegacyEdits() {
+        jdbc.update("INSERT INTO access_grant(username,role_name,scope,scope_value)"
+                + " VALUES ('test-room','系统管理员','ALL','') ON CONFLICT DO NOTHING");
+        String building = "地址测试楼";
+        var room = new SeatMaintenance.Room("address-test", "自习室", "CS", 8, 22,
+                List.of(1,2,3,4,5,6,7), true, false, " 地址测试楼 ", 2, " b102 ");
+        var saved = maintenance.saveRoom("test-room", room.id(), room, true);
+        assertEquals(building, saved.building());
+        assertEquals(2, saved.floor());
+        assertEquals("B102", saved.roomNumber());
+        maintenance.saveSeat("test-room", room.id(), "address-test-01",
+                new SeatMaintenance.Seat("address-test-01", "01", "FIXED", true, false), true);
+        var legacyEdit = new SeatMaintenance.Room(room.id(), "改名自习室", "CS", 8, 22,
+                room.weekdays(), true, false, null, null, null);
+        assertEquals("B102", maintenance.saveRoom("test-room", room.id(), legacyEdit, false).roomNumber());
+
+        var result = seats.search("test-s1", DAY, 11, 12, null, "FIXED", building);
+        assertEquals(1, result.size());
+        assertEquals("B102", result.getFirst().roomNumber());
+        assertTrue(seats.search("test-art", DAY, 11, 12, null, "FIXED", building).isEmpty());
+        assertTrue(seats.search("test-s1", DAY, 11, 12, null, "FIXED", "别的教学楼").isEmpty());
+        assertEquals(building, seats.book("test-s1", "address-test-01", DAY, 11, 12).building());
+        assertEquals(building, seats.history("test-s1").getFirst().building());
+        assertEquals(building, seats.displayCode("test-room", room.id()).building());
+        var duplicate = new SeatMaintenance.Room("address-test-dup", "另一教室", null, 8, 22,
+                room.weekdays(), true, false, building, 2, "B102");
+        denied(HttpStatus.CONFLICT, () -> maintenance.saveRoom("test-room", duplicate.id(), duplicate, true));
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void newRoomsRequireAnAddressAndUpdatesRejectPartialAddresses() {
+        jdbc.update("INSERT INTO access_grant(username,role_name,scope,scope_value)"
+                + " VALUES ('test-room','系统管理员','ALL','') ON CONFLICT DO NOTHING");
+        var absent = new SeatMaintenance.Room("address-test-absent", "自习室", null, 8, 22,
+                List.of(1,2,3,4,5,6,7), true, false, null, null, null);
+        denied(HttpStatus.BAD_REQUEST, () -> maintenance.saveRoom("test-room", absent.id(), absent, true));
+        var bad = new SeatMaintenance.Room("test-cs", "实验区", "CS", 8, 22,
+                List.of(1,2,3,4,5,6,7), true, false, "信息楼", null, "301");
+        denied(HttpStatus.BAD_REQUEST, () -> maintenance.saveRoom("test-room", bad.id(), bad, false));
     }
 
     private void denied(HttpStatus expected, Runnable operation) {

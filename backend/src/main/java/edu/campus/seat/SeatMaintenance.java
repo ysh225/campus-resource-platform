@@ -3,6 +3,7 @@ package edu.campus.seat;
 import edu.campus.audit.AuditLog;
 import edu.campus.identity.AccessRules;
 
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -28,7 +29,10 @@ class SeatMaintenance {
             int closeHour,
             List<Integer> weekdays,
             boolean enabled,
-            boolean retired) {}
+            boolean retired,
+            String building,
+            Integer floor,
+            String roomNumber) {}
 
     record Seat(String id, String label, String outlet, boolean enabled, boolean retired) {}
 
@@ -38,7 +42,10 @@ class SeatMaintenance {
             int reservations,
             int checkedIn,
             int violations,
-            int cancelled) {}
+            int cancelled,
+            String building,
+            Integer floor,
+            String roomNumber) {}
 
     record Settings(Integer maxHours) {}
 
@@ -75,7 +82,10 @@ class SeatMaintenance {
                 rs.getInt("close_hour"),
                 days(rs.getInt("weekdays")),
                 rs.getBoolean("enabled"),
-                rs.getBoolean("retired"));
+                rs.getBoolean("retired"),
+                rs.getString("building"),
+                rs.getObject("floor", Integer.class),
+                rs.getString("room_number"));
     }
 
     private Room findRoom(String id, boolean lock) {
@@ -92,7 +102,7 @@ class SeatMaintenance {
     List<Room> rooms(String user) {
         var rights = access.snapshot(user);
         if (!rights.has("ROOM_MANAGE")) throw error(HttpStatus.FORBIDDEN, "没有教室管理权限");
-        return db.query("SELECT * FROM seat_room ORDER BY retired,name,id", this::room).stream()
+        return db.query("SELECT * FROM seat_room ORDER BY retired,building,floor,room_number,name,id", this::room).stream()
                 .filter(r -> rights.allows("ROOM_MANAGE", r.id, r.department))
                 .toList();
     }
@@ -124,20 +134,6 @@ class SeatMaintenance {
         int mask = input.weekdays.stream().distinct().mapToInt(day -> 1 << (day - 1)).sum();
         if (create) {
             access.require(user, "ROOM_MANAGE", null, dept);
-            int changed =
-                    db.update(
-                            """
-INSERT INTO seat_room(id,name,department,open_hour,close_hour,weekdays,enabled)
-VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
-""",
-                            id,
-                            input.name.strip(),
-                            dept,
-                            input.openHour,
-                            input.closeHour,
-                            mask,
-                            input.enabled);
-            if (changed == 0) throw error(HttpStatus.CONFLICT, "教室编号已存在");
         } else {
             Room old = authorizedRoom(user, id, true);
             if (old.retired) throw error(HttpStatus.CONFLICT, "教室已注销");
@@ -145,17 +141,39 @@ VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
             if (conflictsWithSchedule(
                     id, input.enabled, dept, input.openHour, input.closeHour, mask))
                 throw error(HttpStatus.CONFLICT, "开放设置与现有预约冲突，请在预约结束后调整");
-            db.update(
-                    """
-UPDATE seat_room SET name=?,department=?,open_hour=?,close_hour=?,weekdays=?,enabled=? WHERE id=?
-""",
-                    input.name.strip(),
-                    dept,
-                    input.openHour,
-                    input.closeHour,
-                    mask,
-                    input.enabled,
-                    id);
+        }
+
+        String building = input.building == null ? null : input.building.strip();
+        String number = input.roomNumber == null ? null
+                : input.roomNumber.strip().toUpperCase(java.util.Locale.ROOT);
+        if (create || building != null || input.floor != null || number != null) {
+            if (building == null || building.isBlank() || building.length() > 80
+                    || input.floor == null || input.floor == 0
+                    || number == null || number.isBlank() || number.length() > 40)
+                throw error(HttpStatus.BAD_REQUEST, "请填写完整的教学楼、楼层（非零整数）和房号");
+            db.update("INSERT INTO seat_building(name) VALUES (?) ON CONFLICT DO NOTHING", building);
+        }
+
+        try {
+            if (create) {
+                int changed = db.update("""
+                        INSERT INTO seat_room(id,name,department,open_hour,close_hour,weekdays,enabled,
+                                              building,floor,room_number)
+                        VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
+                        """, id, input.name.strip(), dept, input.openHour, input.closeHour, mask,
+                        input.enabled, building, input.floor, number);
+                if (changed == 0) throw error(HttpStatus.CONFLICT, "教室编号已存在");
+            } else {
+                // Older clients omit the address when editing hours or availability.
+                db.update("""
+                        UPDATE seat_room SET name=?,department=?,open_hour=?,close_hour=?,weekdays=?,enabled=?,
+                            building=coalesce(?,building),floor=coalesce(?,floor),room_number=coalesce(?,room_number)
+                        WHERE id=?
+                        """, input.name.strip(), dept, input.openHour, input.closeHour, mask, input.enabled,
+                        building, input.floor, number, id);
+            }
+        } catch (DuplicateKeyException duplicate) {
+            throw error(HttpStatus.CONFLICT, "该教学楼同一楼层已有此房号");
         }
         audit.record(user, create ? "CREATE_ROOM" : "UPDATE_ROOM", "ROOM", id, input.name.strip());
         return findRoom(id, false);
@@ -323,7 +341,7 @@ SELECT EXISTS(SELECT 1 FROM commitments b WHERE b.ends_at>?
         return db
                 .query(
                         """
-SELECT r.id,r.name,r.department,count(b.id) AS reserved,count(b.checked_in_at) AS checked,
+SELECT r.id,r.name,r.department,r.building,r.floor,r.room_number,count(b.id) AS reserved,count(b.checked_in_at) AS checked,
        count(b.missed_at) AS missed, count(b.missed_at)+count(b.repair_ticket) AS cancelled
 FROM seat_room r LEFT JOIN seat_catalog s ON s.room_id=r.id LEFT JOIN seat_reservation b ON b.seat_id=s.id
     AND b.starts_at>=? AND b.starts_at<?
@@ -337,7 +355,10 @@ WHERE (cast(? AS text) IS NULL OR r.id=?) GROUP BY r.id,r.name,r.department ORDE
                                                 rs.getInt("reserved"),
                                                 rs.getInt("checked"),
                                                 rs.getInt("missed"),
-                                                rs.getInt("cancelled")),
+                                                rs.getInt("cancelled"),
+                                                rs.getString("building"),
+                                                rs.getObject("floor", Integer.class),
+                                                rs.getString("room_number")),
                                         rs.getString("department")),
                         Timestamp.from(date.atStartOfDay(SeatTime.CAMPUS_ZONE).toInstant()),
                         Timestamp.from(

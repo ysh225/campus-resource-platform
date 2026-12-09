@@ -59,6 +59,9 @@ def main():
     room = {
         "id": room_id,
         "name": f"验收教室 {suffix}",
+        "building": "运营验收楼",
+        "floor": 2,
+        "roomNumber": room_id.upper(),
         "department": "CS",
         "openHour": 8,
         "closeHour": 21,

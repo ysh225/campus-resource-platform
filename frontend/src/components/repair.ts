@@ -1,3 +1,5 @@
+import type { RoomLocation } from '../rooms'
+
 export const statusLabels = {
   REPORTED: '待派单',
   ASSIGNED: '已派单',
@@ -19,7 +21,7 @@ export const stepLabels: Record<string, string> = {
   RESOLUTION_ESCALATED: '维修超时已升级',
 }
 
-export type RepairTicket = {
+export type RepairTicket = RoomLocation & {
   id: string
   roomId: string
   roomName: string

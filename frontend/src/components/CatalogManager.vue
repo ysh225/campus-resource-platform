@@ -1,12 +1,30 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { change, explain, outlets, request, type Outlet } from '../api'
 
-type Space = {id:string; name:string; department:string|null; openHour:number; closeHour:number; weekdays:number[]; enabled:boolean; retired:boolean}
+import { buildingNames, compareRooms, roomAddress, ROOMS_PER_PAGE, useRoomPages, type RoomOption } from '../rooms'
+import BuildingFilter from './BuildingFilter.vue'
+import RoomPagination from './RoomPagination.vue'
+
+type Space = RoomOption & { department:string|null; openHour:number; closeHour:number; weekdays:number[]; enabled:boolean; retired:boolean}
 type ManagedSeat = {id:string; label:string; outlet:Outlet; enabled:boolean; retired:boolean}
 const days = ['一','二','三','四','五','六','日']
 const rooms = ref<Space[]>([]), seats = ref<ManagedSeat[]>([])
 const selectedRoom = ref('')
+const building = ref<string | null>('')
+const listed = computed(() => rooms.value.filter(room => building.value === '' || room.building === building.value).sort(compareRooms))
+const { page, count, visible } = useRoomPages(listed)
+const selected = computed(() => rooms.value.find(room => room.id === selectedRoom.value))
+const buildings = computed(() => buildingNames(rooms.value))
+
+function selectPage(next: number) {
+  page.value = next
+  selectedRoom.value = visible.value.find(room => !room.retired)?.id ?? ''
+}
+function filterBuilding(value: string | null) {
+  building.value = value
+  selectPage(1)
+}
 const roomDraft = ref<Space|null>(null), seatDraft = ref<ManagedSeat|null>(null)
 const newRoom = ref(false), newSeat = ref(false)
 const busy = ref(false), error = ref(''), message = ref('')
@@ -15,8 +33,9 @@ const roomPath = (id:string) => '/manage/rooms/' + encodeURIComponent(id)
 
 async function fetchRooms() {
   rooms.value = await request<Space[]>('/manage/rooms')
-  if (!rooms.value.some(r=>r.id===selectedRoom.value && !r.retired))
-    selectedRoom.value = rooms.value.find(r=>!r.retired)?.id || ''
+  if (!listed.value.length) building.value = ''
+  page.value = Math.min(page.value, count.value)
+  if (!visible.value.some(r => r.id === selectedRoom.value && !r.retired)) selectPage(page.value)
 }
 async function fetchSeats(id:string) {
   const version = ++seatVersion
@@ -37,21 +56,29 @@ async function action(work:()=>Promise<void>) {
 function editRoom(room?: Space) {
   newRoom.value = !room
   roomDraft.value = room ? {...room, weekdays:[...room.weekdays]} :
-    {id:'', name:'', department:null, openHour:8, closeHour:22, weekdays:[1,2,3,4,5,6,7], enabled:true, retired:false}
+    {id:'', name:'', building:'', floor:null, roomNumber:'', department:null, openHour:8, closeHour:22, weekdays:[1,2,3,4,5,6,7], enabled:true, retired:false}
 }
 function saveRoom() {
   const draft=roomDraft.value
   if (!draft) return
+  if (!draft.building?.trim() || !Number.isInteger(draft.floor) || draft.floor === 0 || !draft.roomNumber?.trim()) {
+    error.value='请填写教学楼、楼层（非零整数）和房号。'; return
+  }
   if (!draft.weekdays.length || draft.closeHour<=draft.openHour) {
     error.value='请选择开放日，并将关闭时间设在开放时间之后。'; return
   }
   void action(async()=>{
     const id=draft.id.trim()
     await change(newRoom.value?'/manage/rooms':roomPath(id),newRoom.value?'POST':'PUT',
-      {...draft,id,name:draft.name.trim(),department:draft.department?.trim()||null,weekdays:[...draft.weekdays].sort()})
+      {...draft,id,name:draft.name.trim(),building:draft.building?.trim(),roomNumber:draft.roomNumber?.trim(),department:draft.department?.trim()||null,weekdays:[...draft.weekdays].sort()})
     roomDraft.value=null
     await fetchRooms()
-    selectedRoom.value=id
+    const saved = rooms.value.find(room => room.id === id)
+    if (saved) {
+      if (building.value !== '' && building.value !== saved.building) building.value = saved.building
+      page.value = 1 + Math.floor(listed.value.findIndex(room => room.id === id) / ROOMS_PER_PAGE)
+      selectedRoom.value = id
+    }
     message.value='教室已保存'
   })
 }
@@ -92,6 +119,10 @@ onMounted(()=>action(fetchRooms))
     <div class="form-grid">
       <label>教室编号<input v-model.trim="roomDraft.id" :readonly="!newRoom" required></label>
       <label>教室名称<input v-model.trim="roomDraft.name" required></label>
+      <label>教学楼<input v-model.trim="roomDraft.building" required list="known-buildings" placeholder="如 教学楼A"></label>
+      <datalist id="known-buildings"><option v-for="name in buildings" :key="name" :value="name" /></datalist>
+      <label>楼层<input v-model.number="roomDraft.floor" required type="number" step="1" placeholder="如 2"></label>
+      <label>房号<input v-model.trim="roomDraft.roomNumber" required placeholder="如 B102"></label>
       <label>所属院系<input v-model="roomDraft.department" placeholder="留空对全校开放"></label>
       <label>开放整点<input v-model.number="roomDraft.openHour" type="number" min="0" max="23" required></label>
       <label>关闭整点<input v-model.number="roomDraft.closeHour" type="number" min="1" max="24" required></label>
@@ -102,16 +133,18 @@ onMounted(()=>action(fetchRooms))
   </form>
   <section class="panel editor">
     <div class="small-title"><h2>教室目录</h2><button class="quiet" :disabled="busy" @click="action(fetchRooms)">刷新</button></div>
-    <div v-if="rooms.length" class="data-scroll"><table class="data-table"><thead><tr><th>教室</th><th>院系</th><th>开放时间</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="room in rooms" :key="room.id"><td>{{ room.name }}<br><small>{{room.id}}</small></td><td>{{room.department || '全校'}}</td>
+    <BuildingFilter :rooms="rooms" :model-value="building" :disabled="busy" @update:model-value="filterBuilding" />
+    <div v-if="visible.length" class="data-scroll"><table class="data-table"><thead><tr><th>教室</th><th>位置</th><th>院系</th><th>开放时间</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody><tr v-for="room in visible" :key="room.id"><td>{{ room.name }}<br><small>{{room.id}}</small></td><td>{{ roomAddress(room) }}</td><td>{{room.department || '全校'}}</td>
         <td>{{room.openHour}}:00–{{room.closeHour}}:00<br><small>周{{room.weekdays.map(i=>days[i-1]).join('、')}}</small></td>
         <td>{{room.retired?'已注销':room.enabled?'启用':'停用'}}</td>
-        <td><div class="row-tools" v-if="!room.retired"><button class="quiet" :disabled="busy" @click="editRoom(room)">编辑</button><button class="quiet danger" :disabled="busy" @click="retire('room',room.id,room.name)">注销</button></div></td></tr></tbody>
-    </table></div><p v-else-if="!busy && !error" class="data-note">暂无可管理的教室</p>
+        <td><div class="row-tools" v-if="!room.retired"><button class="quiet" :disabled="busy" :aria-pressed="selectedRoom===room.id" @click="selectedRoom=room.id">管理座位</button><button class="quiet" :disabled="busy" @click="editRoom(room)">编辑</button><button class="quiet danger" :disabled="busy" @click="retire('room',room.id,room.name)">注销</button></div></td></tr></tbody>
+    </table></div><p v-else-if="!busy && !error" class="data-note">当前范围暂无可管理的教室</p>
+    <RoomPagination :page="page" :count="count" :disabled="busy" @update:page="selectPage" />
   </section>
   <section class="panel editor">
     <div class="small-title"><h2>座位目录</h2><button v-if="selectedRoom" class="quiet" :disabled="busy" @click="editSeat()">登记座位</button></div>
-    <label v-if="rooms.some(r=>!r.retired)">所属教室<select :disabled="busy" v-model="selectedRoom"><option v-for="room in rooms.filter(r=>!r.retired)" :key="room.id" :value="room.id">{{room.name}}</option></select></label>
+    <p v-if="selected" class="room-address">{{ selected.name }} · {{ roomAddress(selected) }}</p>
     <form v-if="seatDraft" class="editor" @submit.prevent="saveSeat">
       <div class="form-grid"><label>座位编号<input v-model.trim="seatDraft.id" :readonly="!newSeat" required></label>
         <label>座位名称<input v-model.trim="seatDraft.label" required></label><label>插座类型<select v-model="seatDraft.outlet"><option v-for="(name,key) in outlets" :key="key" :value="key">{{name}}</option></select></label></div>

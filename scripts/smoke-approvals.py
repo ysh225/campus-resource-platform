@@ -29,7 +29,7 @@ def available_seat_ids(student, day, room_id, start_hour, end_hour):
 def check_approval_email(application_id):
     mailbox_port = os.environ.get("CAMPUS_MAILBOX_PORT", "18172")
     mailbox = f"http://127.0.0.1:{mailbox_port}/api/v1"
-    recipient = "applicant@campus.test"
+    recipient = "student1@campus.test"
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         with urlopen(f"{mailbox}/messages?limit=100", timeout=5) as response:
@@ -50,7 +50,6 @@ def check_approval_email(application_id):
 def main():
     admin = login("sysadmin")
     student = login("student1")
-    applicant = login("applicant")
     department_reviewer = login("deptreview")
     venue_reviewer = login("venuereview")
 
@@ -59,6 +58,9 @@ def main():
     room = {
         "id": room_id,
         "name": "整室验收",
+        "building": "审批验收楼",
+        "floor": 2,
+        "roomNumber": room_id.upper(),
         "department": "CS",
         "openHour": 8,
         "closeHour": 21,
@@ -75,10 +77,13 @@ def main():
     day = (today + timedelta(days=1)).isoformat()
     form = {"roomId": room_id, "date": day, "startHour": 14, "endHour": 16, "purpose": "课程研讨"}
     applications = "/api/room-applications"
-    student.call(applications, body=form, status=403)
-    application = applicant.call(applications, body=form, status=201)
+    choice = next(r for r in student.call(applications + "/rooms") if r["id"] == room_id)
+    location = {key: room[key] for key in ("building", "floor", "roomNumber")}
+    assert all(choice[key] == value for key, value in location.items()), "Application room has a different address"
+    department_reviewer.call(applications, body=form, status=403)
+    application = student.call(applications, body=form, status=201)
     application_id = application["id"]
-    assert application["roomId"] == room_id and application["applicant"] == "applicant"
+    assert application["roomId"] == room_id and application["applicant"] == "student1"
     assert application["status"] == "DEPT_PENDING", "Submitted application did not enter initial review"
 
     decisions = f"{applications}/{application_id}/decisions"
@@ -90,6 +95,7 @@ def main():
 
     final_review = venue_reviewer.call(decisions, body=approve)
     assert final_review["status"] == "APPROVED", "Venue review did not approve the application"
+    assert all(final_review[key] == value for key, value in location.items()), "Approved room address changed"
     assert available_seat_ids(student, day, room_id, 14, 15) == [], "Whole-room hold did not hide the seat"
     booking = {"date": day, "startHour": 14, "endHour": 15, "seatId": seat_id}
     conflict = student.call("/api/reservations", body=booking, status=409)
@@ -100,7 +106,7 @@ def main():
     entries = admin.call(f"/api/audit?{audit_query}")
     chronological = sorted(entries, key=lambda entry: entry["sequence"])
     assert [(entry["action"], entry["actor"]) for entry in chronological] == [
-        ("SUBMITTED", "applicant"),
+        ("SUBMITTED", "student1"),
         ("DEPT_APPROVED", "deptreview"),
         ("APPROVED", "venuereview"),
     ], "Audit history does not match the accepted approval sequence"

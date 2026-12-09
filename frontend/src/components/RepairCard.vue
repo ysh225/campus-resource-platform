@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ApiError, campusTimestamp, explain, post, request } from '../api'
 import { statusLabels, stepLabels, type RepairTicket } from './repair'
+import { roomAddress } from '../rooms'
 
 type Action = 'assign' | 'start' | 'complete' | 'accept' | 'return'
 const props = defineProps<{ ticket: RepairTicket }>()
@@ -90,7 +91,7 @@ async function submit() {
 <template>
   <article class="ticket">
     <div class="booking-top">
-      <h3>{{ ticket.roomName }}</h3>
+      <div><h3>{{ ticket.roomName }}</h3><span class="data-note">{{ roomAddress(ticket) }}</span></div>
       <span class="badge" :class="{ done: ticket.status === 'CLOSED' }">{{ statusLabels[ticket.status] }}</span>
     </div>
     <p class="description">{{ ticket.description }}</p>

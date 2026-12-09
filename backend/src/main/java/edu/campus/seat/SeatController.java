@@ -38,8 +38,8 @@ class SeatController {
     @GetMapping("/seats")
     List<SeatService.Seat> search(Principal principal, @RequestParam LocalDate date, @RequestParam Integer startHour,
                                   @RequestParam Integer endHour, @RequestParam(required=false) String roomId,
-                                  @RequestParam(required=false) String outlet) {
-        return seats.search(principal.getName(), date, startHour, endHour, roomId, outlet);
+                                  @RequestParam(required=false) String outlet, @RequestParam(required=false) String building) {
+        return seats.search(principal.getName(), date, startHour, endHour, roomId, outlet, building);
     }
 
     @GetMapping("/rooms/{roomId}/check-in-code")

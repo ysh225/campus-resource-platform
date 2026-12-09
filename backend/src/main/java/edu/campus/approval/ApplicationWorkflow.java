@@ -38,6 +38,9 @@ public class ApplicationWorkflow {
             UUID id,
             String roomId,
             String roomName,
+            String building,
+            Integer floor,
+            String roomNumber,
             String applicant,
             String department,
             LocalDate date,
@@ -50,12 +53,15 @@ public class ApplicationWorkflow {
             boolean canReview,
             List<Step> steps) {}
 
-    record RoomChoice(String id, String name) {}
+    record RoomChoice(String id, String name, String building, Integer floor, String roomNumber) {}
 
     private record Row(
             UUID id,
             String room,
             String name,
+            String building,
+            Integer floor,
+            String roomNumber,
             String user,
             String dept,
             Instant start,
@@ -104,7 +110,8 @@ public class ApplicationWorkflow {
         var rights = rules.snapshot(user);
         return rooms.catalog().stream()
                 .filter(room -> room.enabled() && canApply(rights, actor.department(), room))
-                .map(room -> new RoomChoice(room.id(), room.name()))
+                .map(room -> new RoomChoice(
+                        room.id(), room.name(), room.building(), room.floor(), room.roomNumber()))
                 .toList();
     }
 
@@ -143,12 +150,16 @@ public class ApplicationWorkflow {
         UUID id = UUID.randomUUID();
         db.update(
                 """
-INSERT INTO room_application(id,room_id,room_name,applicant,department,starts_at,ends_at,purpose,
-    submitted_at,deadline,status) VALUES (?,?,?,?,?,?,?,?,?,?,'DEPT_PENDING')
+INSERT INTO room_application(id,room_id,room_name,building,floor,room_number,applicant,department,
+    starts_at,ends_at,purpose,submitted_at,deadline,status)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'DEPT_PENDING')
 """,
                 id,
                 room.id(),
                 room.name(),
+                room.building(),
+                room.floor(),
+                room.roomNumber(),
                 user,
                 actor.department(),
                 Timestamp.from(start),
@@ -157,7 +168,7 @@ INSERT INTO room_application(id,room_id,room_name,applicant,department,starts_at
                 Timestamp.from(now),
                 Timestamp.from(deadline));
         event(id, "SUBMITTED", user, now, "");
-        return view(row(id, false), false);
+        return view(row(id, false), false, room);
     }
 
     List<View> list(String user) {
@@ -183,7 +194,7 @@ INSERT INTO room_application(id,room_id,room_name,applicant,department,starts_at
                                 && row.deadline().isAfter(clock.instant())
                                 && ((row.status().equals("DEPT_PENDING") && dept)
                                         || (row.status().equals("VENUE_PENDING") && venue));
-                result.add(view(row, actionable));
+                result.add(view(row, actionable, room));
             }
         }
         return result;
@@ -212,7 +223,7 @@ INSERT INTO room_application(id,room_id,room_name,applicant,department,starts_at
         Instant now = clock.instant();
         if (!row.deadline().isAfter(now)) {
             expireLocked(row, now);
-            return view(row(id, false), false);
+            return view(row(id, false), false, room);
         }
         String next, action, subject;
         if (!approve) {
@@ -238,7 +249,7 @@ INSERT INTO room_application(id,room_id,room_name,applicant,department,starts_at
         update(row.id(), next, reason);
         event(row.id(), action, actor, now, reason);
         notify(row, next, subject, reason);
-        return view(row(id, false), false);
+        return view(row(id, false), false, room);
     }
 
     List<UUID> overdue(Instant now) {
@@ -296,6 +307,9 @@ ORDER BY deadline,id LIMIT 100
                 r.getObject("id", UUID.class),
                 r.getString("room_id"),
                 r.getString("room_name"),
+                r.getString("building"),
+                r.getObject("floor", Integer.class),
+                r.getString("room_number"),
                 r.getString("applicant"),
                 r.getString("department"),
                 r.getTimestamp("starts_at").toInstant(),
@@ -317,7 +331,7 @@ ORDER BY deadline,id LIMIT 100
                 .orElseThrow(ApplicationWorkflow::missing);
     }
 
-    private View view(Row r, boolean canReview) {
+    private View view(Row r, boolean canReview, RoomOccupancy.RoomInfo currentRoom) {
         var steps =
                 db.query(
                         "SELECT action,actor,occurred_at,reason FROM room_application_step WHERE"
@@ -332,10 +346,15 @@ ORDER BY deadline,id LIMIT 100
         var start = r.start().atZone(ZONE);
         var end = r.end().atZone(ZONE);
         int endHour = end.toLocalDate().equals(start.toLocalDate()) ? end.getHour() : 24;
+        // An application created before an address was recorded can still use the current directory.
+        boolean useDirectory = r.building() == null && currentRoom != null;
         return new View(
                 r.id(),
                 r.room(),
                 r.name(),
+                useDirectory ? currentRoom.building() : r.building(),
+                useDirectory ? currentRoom.floor() : r.floor(),
+                useDirectory ? currentRoom.roomNumber() : r.roomNumber(),
                 r.user(),
                 r.dept(),
                 start.toLocalDate(),

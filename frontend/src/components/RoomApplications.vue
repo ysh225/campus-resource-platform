@@ -11,10 +11,12 @@ import {
   type CampusTime,
   type User
 } from '../api'
+import RoomPicker from './RoomPicker.vue'
+import { roomAddress, type RoomLocation, type RoomOption } from '../rooms'
 
 type State = 'DEPT_PENDING' | 'VENUE_PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED'
 type Step = { action: string; actor: string; at: string; reason: string | null }
-type Application = {
+type Application = RoomLocation & {
   id: string
   roomId: string
   roomName: string
@@ -49,7 +51,7 @@ const actions: Record<string, string> = {
   REJECTED: '申请已驳回',
   EXPIRED: '超时撤销'
 }
-const rooms = ref<{ id: string; name: string }[]>([]),
+const rooms = ref<RoomOption[]>([]),
   rows = ref<Application[]>([])
 const roomId = ref(''),
   date = ref(''),
@@ -93,11 +95,10 @@ async function loadRooms() {
   formError.value = ''
   try {
     const [spaces, clock] = await Promise.all([
-      request<{ id: string; name: string }[]>('/room-applications/rooms'),
+      request<RoomOption[]>('/room-applications/rooms'),
       request<CampusTime>('/rooms/time')
     ])
     rooms.value = spaces
-    roomId.value = spaces[0]?.id || ''
     today.value = clock.date
     date.value = new Date(Date.parse(clock.date + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10)
   } catch (e) {
@@ -183,12 +184,8 @@ onMounted(() => {
   <div class="page-title"><h1>整教室预约</h1></div>
   <form v-if="canApply" class="panel editor" @submit.prevent="submit">
     <h2>用室申请</h2>
+    <RoomPicker v-model="roomId" :rooms="rooms" label="申请教室" :disabled="working" />
     <div class="form-grid">
-      <label
-        >申请教室<select v-model="roomId" required>
-          <option v-for="r in rooms" :key="r.id" :value="r.id">{{ r.name }}</option>
-        </select></label
-      >
       <label>使用日期<input v-model="date" type="date" :min="today" required /></label>
       <label
         >开始时间<select v-model.number="start">
@@ -242,6 +239,7 @@ onMounted(() => {
           states[row.status] || row.status
         }}</span>
       </div>
+      <p class="data-note">{{ roomAddress(row) }}</p>
       <p>{{ row.date }}　{{ hourLabel(row.startHour) }}–{{ hourLabel(row.endHour) }}　{{ row.applicant }}</p>
       <p>{{ row.purpose }}</p>
       <p v-if="row.reason" class="data-note">{{ row.reason }}</p>

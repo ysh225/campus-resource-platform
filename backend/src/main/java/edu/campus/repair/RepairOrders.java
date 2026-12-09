@@ -32,11 +32,12 @@ public class RepairOrders {
                   String description, State status, Instant reportedAt, Instant deadline, int cycle,
                   Integer rating, String evaluation) {}
 
-    record View(UUID id, String roomId, String roomName, String reporter, String technician,
+    record View(UUID id, String roomId, String roomName, String building, Integer floor, String roomNumber,
+                String reporter, String technician,
                 String description, State status, Instant reportedAt, Instant deadline, Integer rating,
                 String evaluation, List<RepairHistory.Step> steps, boolean canAssign, boolean canStart,
                 boolean canComplete, boolean canAccept) {}
-    record Choice(String id, String name) {}
+    record Choice(String id, String name, String building, Integer floor, String roomNumber) {}
     private record Locked(RoomInfo room, Ticket ticket) {}
 
     private final JdbcTemplate db;
@@ -70,7 +71,8 @@ public class RepairOrders {
     List<Choice> choices(String user) {
         String department = accounts.requireAccount(user).department();
         return rooms.catalog().stream().filter(room -> canReport(room, department))
-                .map(room -> new Choice(room.id(), room.name())).toList();
+                .map(room -> new Choice(room.id(), room.name(), room.building(), room.floor(), room.roomNumber()))
+                .toList();
     }
 
     private boolean canReport(RoomInfo room, String department) {
@@ -244,7 +246,8 @@ public class RepairOrders {
     private View view(String user, RoomInfo room, Ticket t, AccessRules.Snapshot rights) {
         boolean dispatch = rights.allows("REPAIR_DISPATCH", room.id(), room.department());
         boolean worker = user.equals(t.technician) && rights.allows("REPAIR_WORK", room.id(), room.department());
-        return new View(t.id, t.roomId, t.roomName, t.reporter, t.technician, t.description, t.status, t.reportedAt,
+        return new View(t.id, t.roomId, t.roomName, room.building(), room.floor(), room.roomNumber(),
+                t.reporter, t.technician, t.description, t.status, t.reportedAt,
                 t.deadline, t.rating, t.evaluation, history.steps(t.id), dispatch && assignable(t.status),
                 worker && t.status == State.ASSIGNED, worker && t.status == State.IN_PROGRESS,
                 user.equals(t.reporter) && t.status == State.AWAITING_ACCEPTANCE);

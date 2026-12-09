@@ -51,8 +51,11 @@ def main():
     clock = reporter.call("/api/rooms/time")
     assert clock["fixed"] and clock["hour"] == 9, "Run on disposable data at the documented 09:00 demo time"
     day = clock["date"]
-    admin.call("/api/manage/rooms", body={"id": room, "name": room, "department": "CS",
+    address = {"building": "综合教学楼", "floor": 2, "roomNumber": room.upper()}
+    admin.call("/api/manage/rooms", body={"id": room, "name": room, "department": "CS", **address,
                "openHour": 8, "closeHour": 22, "weekdays": list(range(1, 8)), "enabled": True}, status=201)
+    choice = next(r for r in reporter.call("/api/repairs/rooms") if r["id"] == room)
+    assert all(choice[field] == value for field, value in address.items())
     seat = room + "-A"
     admin.call(f"/api/manage/rooms/{room}/seats",
                body={"id": seat, "label": "A", "outlet": "FIXED", "enabled": True}, status=201)
@@ -66,7 +69,9 @@ def main():
                          "startHour": hour, "endHour": hour + 1}, status=status)
 
     def file_report(description):
-        return reporter.call("/api/repairs", body={"roomId": room, "description": description}, status=201)["id"]
+        ticket = reporter.call("/api/repairs", body={"roomId": room, "description": description}, status=201)
+        assert all(ticket[field] == value for field, value in address.items())
+        return ticket["id"]
 
     def act(user, ticket, operation, **body):
         return user.call(f"/api/repairs/{ticket}/{operation}", body=body)
