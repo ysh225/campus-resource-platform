@@ -1,6 +1,7 @@
 package edu.campus.identity;
 
 import edu.campus.audit.AuditLog;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,6 +19,10 @@ import java.util.Set;
 @RequestMapping("/api/access")
 class AccessController {
     record Role(String name, List<String> permissions) {}
+
+    record RoleOption(String name, List<String> permissions,
+                      @JsonInclude(JsonInclude.Include.NON_NULL)
+                      String displayName) {}
 
     record GrantInput(String username, String role, String scope, String scopeValue) {}
 
@@ -44,18 +49,18 @@ class AccessController {
     @Transactional(readOnly = true)
     Map<String, Object> catalog(Principal actor) {
         authorize(actor);
-        List<Role> roles =
+        List<RoleOption> roles =
                 jdbc.query(
-                        "SELECT name FROM access_role ORDER BY name",
+                        "SELECT name,display_name FROM access_role ORDER BY coalesce(display_name,name),name",
                         (rs, n) -> {
                             String name = rs.getString(1);
-                            return new Role(
+                            return new RoleOption(
                                     name,
                                     jdbc.queryForList(
                                             "SELECT permission FROM access_role_permission WHERE"
                                                 + " role_name=? ORDER BY permission",
                                             String.class,
-                                            name));
+                                            name), rs.getString("display_name"));
                         });
         List<Account> accounts =
                 jdbc.query(

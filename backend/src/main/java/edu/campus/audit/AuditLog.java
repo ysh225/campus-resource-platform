@@ -46,7 +46,7 @@ public class AuditLog {
             )
             SELECT e.*, b.reference,
                    CASE WHEN e.actor='system' THEN '系统' ELSE actor.display_name END AS actor_name,
-                   coalesce(room.name,seat_room.name || ' · ' || seat.label, account.display_name,role.name,
+                   coalesce(room.name,seat_room.name || ' · ' || seat.label, account.display_name,role.display_name,role.name,
                             CASE WHEN e.resource_type='SETTINGS' AND e.resource_id='seat.maxHours'
                                  THEN '单次预约时长' END) AS resource_label
             FROM recent e

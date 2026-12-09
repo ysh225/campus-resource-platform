@@ -6,7 +6,7 @@ import { roomAddress, type RoomOption } from '../rooms'
 
 type Assignment={id:number;username:string;role:string;scope:string;scopeValue:string|null}
 type GrantRoom = RoomOption & {enabled:boolean}
-type Catalog={rooms:GrantRoom[];permissions:string[];roles:{name:string;permissions:string[]}[];accounts:{username:string;displayName:string;department:string}[];grants:Assignment[]}
+type Catalog={rooms:GrantRoom[];permissions:string[];roles:{name:string;displayName?:string;permissions:string[]}[];accounts:{username:string;displayName:string;department:string}[];grants:Assignment[]}
 const labels: Record<string,string>={SEAT_BOOK:'个人座位预约',ROOM_MANAGE:'教室与座位管理',OPERATIONS_READ:'运营统计',SETTINGS_MANAGE:'预约配置',AUTH_MANAGE:'角色授权',ROOM_APPLY:'教室申请',DEPT_APPROVE:'院系初审',VENUE_APPROVE:'场地终审',AUDIT_READ:'操作审计',REPAIR_DISPATCH:'物业派单',REPAIR_WORK:'维修处理'}
 const scopes:Record<string,string>={ALL:'全校',DEPARTMENT:'指定院系',ROOM:'指定教室'}
 const catalog=ref<Catalog>(), name=ref(''), permissions=ref<string[]>([])
@@ -16,6 +16,9 @@ const grantRooms = computed(() => catalog.value?.rooms.filter(room => room.enabl
 const roomNames = computed(() => new Map(catalog.value?.rooms.map(room => [room.id, room]) ?? []))
 const accountNames = computed(() => new Map(catalog.value?.accounts.map(a => [a.username, a.displayName]) ?? []))
 watch(scope, () => { value.value = '' }, {flush:'sync'})
+function roleLabel(key: string) {
+  return catalog.value?.roles.find(role => role.name === key)?.displayName || key
+}
 function scopeName(grant: Assignment) {
   if (grant.scope === 'ALL') return '全校'
   if (grant.scope !== 'ROOM') return grant.scopeValue || '指定院系'
@@ -46,7 +49,7 @@ function grant(){
   })
 }
 function revoke(g:Assignment){
-  if(!window.confirm('确定撤销 '+g.username+' 的 '+g.role+' 授权？')) return
+  if(!window.confirm('确定撤销 '+(accountNames.value.get(g.username)||g.username)+' 的 '+roleLabel(g.role)+' 授权？')) return
   void perform(async()=>{
     await change('/access/grants/'+encodeURIComponent(g.id),'DELETE')
     await load(); notice.value='授权已撤销'
@@ -66,7 +69,7 @@ onMounted(()=>perform(load))
     <form class="panel editor" @submit.prevent="grant"><h2>授予角色</h2>
       <div class="form-grid">
         <label>成员账号<select v-model="username" required><option v-for="a in catalog.accounts" :key="a.username" :value="a.username">{{a.displayName}} · {{a.username}}</option></select></label>
-        <label>角色<select v-model="role" required><option v-for="r in catalog.roles" :key="r.name" :value="r.name">{{r.name}}</option></select></label>
+        <label>角色<select v-model="role" required><option v-for="r in catalog.roles" :key="r.name" :value="r.name">{{r.displayName || r.name}}</option></select></label>
         <label>数据范围<select v-model="scope"><option v-for="(label,key) in scopes" :key="key" :value="key">{{label}}</option></select></label>
         <label v-if="scope==='DEPARTMENT'">院系<input v-model.trim="value" required></label>
         <RoomPicker v-if="scope==='ROOM'" v-model="value" :rooms="grantRooms" label="授权教室" :disabled="busy" />
@@ -78,7 +81,7 @@ onMounted(()=>perform(load))
       <label>筛选成员<input v-model.trim="filterUser" placeholder="姓名或账号"></label>
       <div class="data-scroll"><table class="data-table"><thead><tr><th>账号</th><th>角色</th><th>数据范围</th><th>操作</th></tr></thead>
         <tbody><tr v-for="g in catalog.grants.filter(gr=>gr.username.includes(filterUser) || accountNames.get(gr.username)?.includes(filterUser))" :key="g.id">
-        <td>{{accountNames.get(g.username) || g.username}}</td><td>{{g.role}}</td><td>{{scopeName(g)}}</td>
+        <td>{{accountNames.get(g.username) || g.username}}</td><td>{{roleLabel(g.role)}}</td><td>{{scopeName(g)}}</td>
         <td><button class="quiet danger" :disabled="busy" @click="revoke(g)">撤销授权</button></td></tr></tbody>
       </table></div>
     </section>

@@ -47,6 +47,36 @@ class DemoRoomDirectoryTest {
     }
 
     @Test
+    void oldDemoSuffixesAreRecognizedOnlyOnTheMatchingRoleAndApplication() {
+        db.update("INSERT INTO seat_building(name) VALUES ('教学楼B') ON CONFLICT DO NOTHING");
+        db.update("""
+                INSERT INTO seat_room(id,name,open_hour,close_hour,building,floor,room_number) VALUES
+                ('ui-cc32fb','联合研讨室',8,22,'教学楼B',4,'419'),
+                ('ui-m2-cc32fb','协作研讨室',8,22,'教学楼B',3,'319')
+                """);
+        db.update("INSERT INTO access_role(name) VALUES ('研讨室查验 cc32fb'), ('志愿者 cc32fb')");
+        db.update("""
+                INSERT INTO identity_account(username,display_name,department,role,password_hash)
+                VALUES ('applicant','教学秘书','CS','STAFF','disabled') ON CONFLICT DO NOTHING
+                """);
+        db.update("""
+                INSERT INTO room_application(id,room_id,room_name,applicant,department,starts_at,ends_at,purpose,submitted_at,deadline,status)
+                SELECT gen_random_uuid(),'ui-m2-cc32fb','协作研讨室','applicant','CS',now()+interval '1 hour',
+                       now()+interval '2 hours',purpose,now(),now()+interval '1 hour','APPROVED'
+                FROM (VALUES ('应用系统设计讨论 cc32fb'), ('实验批次 cc32fb')) AS old(purpose)
+                """);
+        demo.run(null);
+        demo.run(null);
+        assertEquals("联合研讨室管理员（教学楼B 4楼 419）", db.queryForObject(
+                "SELECT display_name FROM access_role WHERE name='研讨室查验 cc32fb'", String.class));
+        assertNull(db.queryForObject("SELECT display_name FROM access_role WHERE name='志愿者 cc32fb'", String.class));
+        assertEquals(2, db.queryForObject("""
+                SELECT count(*) FROM room_application WHERE room_id='ui-m2-cc32fb'
+                AND purpose IN ('应用系统设计讨论','实验批次 cc32fb')
+                """, Integer.class));
+    }
+
+    @Test
     void legacyRoomsGetAvailableDoorsWhileCustomRoomsAndHistoricalSnapshotsAreProtected() {
         db.update("INSERT INTO seat_building VALUES ('教学楼B'),('信息楼') ON CONFLICT DO NOTHING");
         db.update("""

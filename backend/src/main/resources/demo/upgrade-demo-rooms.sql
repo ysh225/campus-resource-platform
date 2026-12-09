@@ -65,3 +65,18 @@ FROM moved m WHERE t.room_id = m.id AND t.room_name = m.old_name;
 -- An independently configured classroom can still refer to the old building.
 DELETE FROM seat_building b
 WHERE b.name = '信息楼' AND NOT EXISTS (SELECT 1 FROM seat_room r WHERE r.building = b.name);
+
+-- Match old generated fixtures against their own room and original field value.
+UPDATE room_application a
+SET purpose = fixture.purpose
+FROM (VALUES ('应用系统设计讨论'), ('讨论时段调整')) AS fixture(purpose)
+WHERE a.room_id ~ '^ui-m2-[0-9a-f]{6}$'
+  AND a.applicant = 'applicant'
+  AND a.purpose = fixture.purpose || ' ' || right(a.room_id, 6);
+
+UPDATE access_role role
+SET display_name = r.name || '管理员（' || r.building || ' ' || r.floor || '楼 ' || r.room_number || '）'
+FROM seat_room r
+WHERE role.display_name IS NULL AND NOT role.builtin AND r.room_number IS NOT NULL
+  AND ((r.id ~ '^qa-[0-9a-f]{8}$' AND role.name = '验收教室管理-' || right(r.id, 8))
+    OR (r.id ~ '^ui-[0-9a-f]{6}$' AND role.name = '研讨室查验 ' || right(r.id, 6)));
