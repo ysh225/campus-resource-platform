@@ -16,7 +16,7 @@ import type { RoomLocation, RoomOption } from '../rooms'
 import RecordHeader from './RecordHeader.vue'
 import RecordSchedule from './RecordSchedule.vue'
 
-type State = 'DEPT_PENDING' | 'VENUE_PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED'
+type State = 'DEPT_PENDING' | 'VENUE_PENDING' | 'FINALIZING' | 'APPROVED' | 'REJECTED' | 'EXPIRED'
 type Step = { action: string; actor: string; at: string; reason: string | null }
 type Application = RoomLocation & {
   id: string
@@ -43,12 +43,13 @@ const canReview = computed(() =>
 const states: Record<State, string> = {
   DEPT_PENDING: '待院系初审',
   VENUE_PENDING: '待场地终审',
+  FINALIZING: '正在确认占用',
   APPROVED: '已批准',
   REJECTED: '已驳回',
   EXPIRED: '超时已撤销'
 }
 const stateTones = {
-  DEPT_PENDING: 'pending', VENUE_PENDING: 'pending', APPROVED: 'success', REJECTED: 'danger', EXPIRED: 'neutral'
+  DEPT_PENDING: 'pending', VENUE_PENDING: 'pending', FINALIZING: 'pending', APPROVED: 'success', REJECTED: 'danger', EXPIRED: 'neutral'
 } as const
 const actions: Record<string, string> = {
   SUBMITTED: '提交申请',
@@ -168,7 +169,7 @@ async function decide(row: Application, decision: 'APPROVE' | 'REJECT') {
     }
   } catch (e) {
     reasonError.value[row.id] = explain(e)
-    if (e instanceof ApiError && (e.status === 409 || e.status === 403)) {
+    if (e instanceof ApiError && (e.status === 409 || e.status === 403 || e.status === 503)) {
       try {
         await list()
         if (!visible.value.some((r) => r.id === row.id)) error.value = explain(e)

@@ -19,7 +19,7 @@ def main():
     # Keep the lock across startup and verification. Concurrent deployments wait here.
     with (env_file.parent / "deployment.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        subprocess.run(compose + ["up", "-d", "--build", "--wait", "--wait-timeout", "180"],
+        subprocess.run(compose + ["up", "-d", "--build", "--remove-orphans", "--wait", "--wait-timeout", "180"],
                        cwd=project, check=True)
         probe = compose + ["exec", "-T", "web", "wget", "-qO-", "http://127.0.0.1/health"]
         deadline = time.monotonic() + 90

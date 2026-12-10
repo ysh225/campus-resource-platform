@@ -47,6 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     env:
+      COMPOSE_PROJECT_NAME: campus-ci
       CAMPUS_WEB_PORT: '18170'
       CAMPUS_DB_PASSWORD: disposable-ci-db
       CAMPUS_DEMO_PASSWORD: '123123'
@@ -58,6 +59,8 @@ jobs:
       - run: python3 scripts/smoke-operations.py
       - run: python3 scripts/smoke-approvals.py
       - run: python3 scripts/smoke-repairs.py
+      - run: python3 scripts/smoke-approval-recovery.py --project "$COMPOSE_PROJECT_NAME"
+      - run: python3 scripts/smoke-recovery.py --project "$COMPOSE_PROJECT_NAME"
       - if: failure()
         run: docker compose logs --tail 80
       - if: always()

@@ -1,3 +1,18 @@
+x-db: &db-url jdbc:postgresql://db:5432/campus
+x-runtime-env: &runtime-env
+  SPRING_PROFILES_ACTIVE: ${CAMPUS_PROFILE:-local}
+  SPRING_CONFIG_IMPORT: configtree:/run/campus/
+  CAMPUS_DB_URL: *db-url
+  CAMPUS_DEMO_INSTANT: ${CAMPUS_DEMO_INSTANT:-}
+  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=65 -XX:ActiveProcessorCount=2"
+x-runtime: &runtime
+  depends_on:
+    provision: {condition: service_completed_successfully}
+  healthcheck:
+    test: ["CMD","curl","-fsS","http://localhost:8080/actuator/health/liveness"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
 services:
   db:
     image: postgres:16-alpine
@@ -5,8 +20,7 @@ services:
       POSTGRES_DB: campus
       POSTGRES_USER: campus
       POSTGRES_PASSWORD: ${CAMPUS_DB_PASSWORD:?set CAMPUS_DB_PASSWORD}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
+    volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U campus -d campus"]
       interval: 3s
@@ -14,38 +28,94 @@ services:
       retries: 20
   mail:
     image: axllent/mailpit:v1.27.4
-    ports:
-      - "127.0.0.1:${CAMPUS_MAILBOX_PORT:-18172}:8025"
-  api:
-    build: ./backend
+    ports: ["127.0.0.1:${CAMPUS_MAILBOX_PORT:-18172}:8025"]
+  migrate:
+    build: {context: ./backend, args: {SERVICE: bootstrap}}
     depends_on:
-      db:
-        condition: service_healthy
+      db: {condition: service_healthy}
     environment:
-      CAMPUS_SMTP_HOST: mail
-      CAMPUS_SMTP_PORT: 1025
-      SPRING_PROFILES_ACTIVE: local
-      CAMPUS_DB_URL: jdbc:postgresql://db:5432/campus
+      SPRING_PROFILES_ACTIVE: ${CAMPUS_PROFILE:-local}
+      SPRING_FLYWAY_ENABLED: "true"
+      CAMPUS_DB_URL: *db-url
       CAMPUS_DB_USER: campus
       CAMPUS_DB_PASSWORD: ${CAMPUS_DB_PASSWORD}
-      CAMPUS_DEMO_PASSWORD: ${CAMPUS_DEMO_PASSWORD:?set CAMPUS_DEMO_PASSWORD}
+      CAMPUS_DEMO_PASSWORD: ${CAMPUS_DEMO_PASSWORD:-}
+  provision:
+    image: postgres:16-alpine
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    entrypoint: ["/bin/sh", "/setup/provision-services.sh"]
+    environment:
+      PGHOST: db
+      PGDATABASE: campus
+      PGUSER: campus
+      PGPASSWORD: ${CAMPUS_DB_PASSWORD}
+    volumes:
+      - ./deploy/provision-services.sh:/setup/provision-services.sh:ro
+      - ./deploy/service-grants.sql:/setup/service-grants.sql:ro
+      - platform-credentials:/credentials/platform
+      - seat-credentials:/credentials/seat
+      - approval-credentials:/credentials/approval
+      - repair-credentials:/credentials/repair
+  platform:
+    <<: *runtime
+    build: {context: ./backend, args: {SERVICE: platform-service}}
+    environment:
+      <<: *runtime-env
+      CAMPUS_DB_USER: campus_platform
+      CAMPUS_SEAT_URL: http://seat:8080
+      CAMPUS_APPROVAL_URL: http://approval:8080
+      CAMPUS_REPAIR_URL: http://repair:8080
+      CAMPUS_SMTP_HOST: ${CAMPUS_SMTP_HOST:-mail}
+      CAMPUS_SMTP_PORT: ${CAMPUS_SMTP_PORT:-1025}
+      CAMPUS_SMTP_USER: ${CAMPUS_SMTP_USER:-}
+      CAMPUS_SMTP_PASSWORD: ${CAMPUS_SMTP_PASSWORD:-}
+      CAMPUS_SMTP_AUTH: ${CAMPUS_SMTP_AUTH:-false}
+      CAMPUS_SMTP_TLS: ${CAMPUS_SMTP_TLS:-false}
+      CAMPUS_MAIL_FROM: ${CAMPUS_MAIL_FROM:-reservations@campus.test}
+      SPRING_SESSION_JDBC_CLEANUP_CRON: "0 * * * * *"
+      MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE: readinessState,db,services
+    volumes: [platform-credentials:/run/campus:ro]
+  seat:
+    <<: *runtime
+    build: {context: ./backend, args: {SERVICE: seat-service}}
+    environment:
+      <<: *runtime-env
+      CAMPUS_DB_USER: campus_seat
       CAMPUS_SEAT_MAX_HOURS: ${CAMPUS_SEAT_MAX_HOURS:-4}
+    volumes: [seat-credentials:/run/campus:ro]
+  approval:
+    <<: *runtime
+    build: {context: ./backend, args: {SERVICE: approval-service}}
+    environment:
+      <<: *runtime-env
+      CAMPUS_DB_USER: campus_approval
+      CAMPUS_SEAT_URL: http://seat:8080
       CAMPUS_APPROVAL_TIMEOUT_MINUTES: ${CAMPUS_APPROVAL_TIMEOUT_MINUTES:-1440}
+    volumes: [approval-credentials:/run/campus:ro]
+  repair:
+    <<: *runtime
+    build: {context: ./backend, args: {SERVICE: repair-service}}
+    environment:
+      <<: *runtime-env
+      CAMPUS_DB_USER: campus_repair
+      CAMPUS_SEAT_URL: http://seat:8080
+      CAMPUS_APPROVAL_URL: http://approval:8080
       CAMPUS_REPAIR_RESPONSE_MINUTES: ${CAMPUS_REPAIR_RESPONSE_MINUTES:-60}
       CAMPUS_REPAIR_RESOLUTION_MINUTES: ${CAMPUS_REPAIR_RESOLUTION_MINUTES:-1440}
-      CAMPUS_DEMO_INSTANT: ${CAMPUS_DEMO_INSTANT:-}
+    volumes: [repair-credentials:/run/campus:ro]
   web:
-    build:
-      context: .
-      dockerfile: deploy/web.Dockerfile
-    depends_on:
-      - api
-    ports:
-      - "127.0.0.1:${CAMPUS_WEB_PORT:-18170}:80"
+    build: {context: ., dockerfile: deploy/web.Dockerfile}
+    depends_on: [platform, seat, approval, repair]
+    ports: ["127.0.0.1:${CAMPUS_WEB_PORT:-18170}:80"]
     healthcheck:
       test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1/health"]
       interval: 4s
       timeout: 3s
-      retries: 30
+      retries: 35
 volumes:
   pgdata: {}
+  platform-credentials: {}
+  seat-credentials: {}
+  approval-credentials: {}
+  repair-credentials: {}

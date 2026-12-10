@@ -4,7 +4,7 @@
 
 ## 本地启动
 
-需要 Docker Engine 和 Docker Compose v2，首次构建需下载镜像、Maven 依赖和 npm 包。
+需要 Docker Engine 和 Docker Compose v2，首次构建需下载镜像、Maven 依赖和 npm 包。正式环境使用独立配置，显式设置 `CAMPUS_PROFILE=prod`，在网关前终止 HTTPS 并使用生产账号和 SMTP。
 
 ```sh
 cp .env.example .env
@@ -19,9 +19,29 @@ docker compose up --build --wait
 ## 开发和验证
 
 - **后端**使用 Java 21、Maven 3.9 与 PostgreSQL 16。先准备独立、可写的测试数据库并导出 `CAMPUS_TEST_DB_URL`（JDBC URL）、`CAMPUS_TEST_DB_USER`、`CAMPUS_TEST_DB_PASSWORD`，再运行 `mvn -B -f backend/pom.xml verify`。测试向该库写入验证数据。
-- **前端**在 `frontend` 目录使用 Node.js 22，执行 `npm ci` 和 `npm run build`。本地开发可运行 `npm run dev`，通过 Vite 代理访问后端。
+- **前端**在 `frontend` 目录使用 Node.js 22，执行 `npm ci` 和 `npm run build`。本地开发可运行 `npm run dev`，通过 Vite 代理访问本机 18170 端口的网关。网关使用其他地址时，设置 `CAMPUS_API_URL`。
 - **整栈检查**在一次性数据卷上使用上述固定演示时间启动，导出 `CAMPUS_DEMO_PASSWORD`（端口变更时同时导出 `CAMPUS_WEB_PORT`），再运行 `python3 scripts/smoke.py`。检查将创建一条预约并签到。随后运行 `python3 scripts/smoke-operations.py` 验证目录维护、授权撤销、运营统计与审计。
 - **接口健康状态**见 <http://localhost:18170/health>。后端正常配置使用安全会话 Cookie，本地 Compose 选择 `local` 配置并绑定回环地址，供开发与验收使用。
+
+## 服务部署与诊断
+
+| Compose 服务 | 运行职责 | 网关入口 |
+| --- | --- | --- |
+| `seat` | M1 座位目录、个人预约和占用裁决 | `/api/seats`、`/api/reservations`、`/api/manage/*` 等 |
+| `approval` | M2 整室申请、两级审批和到期处理 | `/api/room-applications` |
+| `repair` | M3 报修、派单、开工与验收 | `/api/repairs` |
+| `platform` | 登录会话、角色授权、审计和发送邮件 | `/api/login`、`/api/access/*`、`/api/audit` 等 |
+
+首次整栈启动会先执行 `migrate` 和 `provision`，再启动四个 Java 服务。后者为各服务生成并持久化独立的数据库凭据。网关复用原有地址；`/health` 汇总平台、三个业务服务及其数据库连接状态。浏览器会话和 CSRF 凭据由 Spring Session JDBC 管理。首次从旧版升级后重新登录即可访问原有记录。
+
+已有环境从旧版升级时先备份 PostgreSQL。保留原 Compose 项目名和数据卷，使用 `docker compose up -d --build --remove-orphans --wait` 替换旧 API 容器。契约和数据结构兼容时，可单独更新一个服务，例如 `docker compose up -d --no-deps --build --wait approval`。排查整室占用或维修联动时用 `docker compose logs approval seat repair`，并结合业务单号查看操作审计。详情见[架构设计](docs/architecture.md)。
+
+在带固定 09:00 演示时钟的一次性测试栈中，可以使用下列脚本复核跨服务恢复。两项检查均会暂时影响指定项目的服务，请串行执行；如使用自定义配置文件，增加 `--env-file <文件路径>`。
+
+```sh
+python3 scripts/smoke-approval-recovery.py --project campus-ci
+python3 scripts/smoke-recovery.py --project campus-ci
+```
 
 ## 教学楼与教室
 

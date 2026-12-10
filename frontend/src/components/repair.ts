@@ -29,6 +29,7 @@ export type RepairTicket = RoomLocation & {
   reporter: string
   technician: string | null
   description: string
+  pendingAction?: 'START' | 'ACCEPT' | null
   status: RepairStatus
   reportedAt: string
   deadline: string | null

@@ -79,7 +79,7 @@ async function submit() {
     emit('updated', result)
   } catch (failure) {
     const reason = explain(failure)
-    if (failure instanceof ApiError && [403, 404, 409].includes(failure.status)) {
+    if (failure instanceof ApiError && [403, 404, 409, 503].includes(failure.status)) {
       reset()
       emit('reload', reason)
     } else {
@@ -94,7 +94,7 @@ async function submit() {
 <template>
   <article class="ticket">
     <RecordHeader :room-name="ticket.roomName" :location="ticket"
-      :status="statusLabels[ticket.status]" :tone="stateTones[ticket.status]" />
+      :status="ticket.pendingAction === 'START' ? '正在同步开工' : ticket.pendingAction === 'ACCEPT' ? '正在同步验收' : statusLabels[ticket.status]" :tone="stateTones[ticket.status]" />
     <p class="description">{{ ticket.description }}</p>
     <dl class="facts">
       <div><dt>报修人</dt><dd>{{ ticket.reporter }}</dd></div>
