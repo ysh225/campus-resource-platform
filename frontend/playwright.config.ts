@@ -1,0 +1,53 @@
+import { defineConfig, devices } from '@playwright/test'
+
+const UI_BASE_URL = 'http://127.0.0.1:5176/'
+
+function resolveBaseURL() {
+  const raw = process.env.PLAYWRIGHT_BASE_URL?.trim() || UI_BASE_URL
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new Error(`PLAYWRIGHT_BASE_URL must be ${UI_BASE_URL}`)
+  }
+  const valid =
+    url.protocol === 'http:' &&
+    url.hostname === '127.0.0.1' &&
+    url.port === '5176' &&
+    url.pathname === '/' &&
+    url.search === '' &&
+    url.hash === '' &&
+    url.username === '' &&
+    url.password === ''
+  if (!valid) {
+    throw new Error(`PLAYWRIGHT_BASE_URL must be ${UI_BASE_URL}`)
+  }
+  return url.origin
+}
+
+export default defineConfig({
+  testDir: './e2e/specs',
+  fullyParallel: false,
+  workers: 1,
+  forbidOnly: Boolean(process.env.CI),
+  retries: process.env.CI ? 1 : 0,
+  timeout: 30_000,
+  expect: { timeout: 5_000 },
+  outputDir: 'test-results',
+  reporter: [
+    ['list'],
+    ['html', { outputFolder: 'playwright-report', open: 'never' }],
+  ],
+  use: {
+    baseURL: resolveBaseURL(),
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+    video: 'off',
+  },
+  projects: [
+    {
+      name: 'chromium',
+      use: { ...devices['Desktop Chrome'] },
+    },
+  ],
+})
