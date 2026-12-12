@@ -24,6 +24,7 @@ const decisionLabels: Record<Action, string> = {
   assign: '确认派单', start: '确认开工', complete: '提交完工', accept: '确认验收', return: '确认退回',
 }
 const needsNote = computed(() => action.value === 'complete' || action.value === 'return')
+const referenceLabel = computed(() => props.ticket.reference?.trim() || '待补充')
 const waitingText = computed(() => {
   if (!submitting.value) return ''
   return action.value === 'start' || action.value === 'accept'
@@ -106,6 +107,7 @@ async function submit() {
       :status="ticket.pendingAction === 'START' ? '正在同步开工' : ticket.pendingAction === 'ACCEPT' ? '正在同步验收' : statusLabels[ticket.status]" :tone="stateTones[ticket.status]" />
     <p class="description">{{ ticket.description }}</p>
     <dl class="facts">
+      <div class="ticket-reference"><dt>BX 单号</dt><dd>{{ referenceLabel }}</dd></div>
       <div><dt>报修人</dt><dd>{{ ticket.reporter }}</dd></div>
       <div><dt>报修时间</dt><dd>{{ campusTimestamp(ticket.reportedAt) }}</dd></div>
       <div v-if="ticket.technician"><dt>维修人员</dt><dd>{{ ticket.technician }}</dd></div>
@@ -168,6 +170,7 @@ async function submit() {
 .facts div { display: flex; gap: 7px; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
+.ticket-reference dd { font-weight: 650; }
 summary { color: var(--green); cursor: pointer; width: fit-content; }
 .timeline { display: grid; gap: 10px; margin: 0; padding-left: 1.5em; }
 .timeline li strong { margin-right: 10px; }
