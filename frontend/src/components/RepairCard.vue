@@ -8,7 +8,7 @@ type Action = 'assign' | 'start' | 'complete' | 'accept' | 'return'
 const stateTones = {
   REPORTED: 'pending', ASSIGNED: 'pending', IN_PROGRESS: 'active', AWAITING_ACCEPTANCE: 'pending', CLOSED: 'success'
 } as const
-const props = defineProps<{ ticket: RepairTicket }>()
+const props = defineProps<{ ticket: RepairTicket; syncNotice?: string }>()
 const emit = defineEmits<{ updated: [RepairTicket]; reload: [string] }>()
 const action = ref<Action | null>(null)
 const technicians = ref<string[]>([])
@@ -16,6 +16,7 @@ const technician = ref('')
 const rating = ref<number | ''>('')
 const note = ref('')
 const busy = ref(false)
+const submitting = ref(false)
 const error = ref('')
 const ticketPath = computed(() => '/repairs/' + encodeURIComponent(props.ticket.id))
 const responsePhase = computed(() => ['REPORTED', 'ASSIGNED'].includes(props.ticket.status))
@@ -23,6 +24,12 @@ const decisionLabels: Record<Action, string> = {
   assign: '确认派单', start: '确认开工', complete: '提交完工', accept: '确认验收', return: '确认退回',
 }
 const needsNote = computed(() => action.value === 'complete' || action.value === 'return')
+const waitingText = computed(() => {
+  if (!submitting.value) return ''
+  return action.value === 'start' || action.value === 'accept'
+    ? '正在等待座位服务确认…'
+    : '正在提交操作，请稍候…'
+})
 const canSubmit = computed(() => {
   if (busy.value) return false
   if (action.value === 'assign') return !!technician.value
@@ -67,8 +74,9 @@ async function open(kind: Action) {
 
 async function submit() {
   const current = action.value
-  if (!current || !canSubmit.value) return
+  if (!current || !canSubmit.value || submitting.value) return
   busy.value = true
+  submitting.value = true
   error.value = ''
   const payload = current === 'assign' ? { technician: technician.value }
     : current === 'accept' ? { rating: rating.value, note: note.value.trim() }
@@ -86,6 +94,7 @@ async function submit() {
       error.value = reason
     }
   } finally {
+    submitting.value = false
     busy.value = false
   }
 }
@@ -105,6 +114,7 @@ async function submit() {
     </dl>
     <p v-if="ticket.evaluation" class="description">验收评价 · {{ ticket.evaluation }}</p>
     <p v-if="activeEscalation" class="overdue">{{ activeEscalation }}</p>
+    <p v-if="syncNotice" role="alert" class="alert">{{ syncNotice }}</p>
     <details class="record-details">
       <summary>处理记录</summary>
       <dl v-if="ticket.reference" class="record-references"><div><dt>维修单号</dt><dd>{{ ticket.reference }}</dd></div></dl>
@@ -123,7 +133,7 @@ async function submit() {
       <button v-if="ticket.canAccept" class="record-action" @click="open('accept')">验收通过</button>
       <button v-if="ticket.canAccept" class="quiet danger" @click="open('return')">退回返修</button>
     </div>
-    <form v-if="action" class="ticket-form" @submit.prevent="submit">
+    <form v-if="action" class="ticket-form" :aria-busy="submitting" @submit.prevent="submit">
       <label v-if="action === 'assign'">维修人员
         <select v-model="technician" required :disabled="busy">
           <option v-if="!technicians.length" value="">{{ busy ? '正在读取…' : '暂无可指派人员' }}</option>
@@ -141,6 +151,7 @@ async function submit() {
         {{ action === 'return' ? '返修原因' : action === 'complete' ? '完工说明' : '验收评价（选填）' }}
         <textarea v-model="note" class="field-input" rows="2" maxlength="500" :required="needsNote" :disabled="busy"></textarea>
       </label>
+      <p v-if="waitingText" class="data-note" role="status">{{ waitingText }}</p>
       <p v-if="error" role="alert" class="alert">{{ error }}</p>
       <div class="actions">
         <button class="primary" :disabled="!canSubmit">{{ decisionLabels[action] }}</button>
