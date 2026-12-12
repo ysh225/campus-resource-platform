@@ -1,0 +1,146 @@
+---
+name: verify-campus-resource-platform
+description: "Verify the Windows-native campus resource platform, especially M3 repair workflows and M1/M2 integration, using the existing smoke stack, Vite, and Playwright CLI."
+---
+
+# Verify campus resource platform
+
+Use this skill when you need evidence that the current campus resource platform works from a user's point of view, especially M3 repairs, role visibility, multi-ticket repair blocks, pending cross-service synchronization, and M2/M1 integration. It is not a replacement for the team's Docker Compose deployment validation.
+
+All commands run from the repository root. The helper scripts are in this skill directory; they derive the repository root from the current directory and use environment variables rather than machine-specific paths.
+
+## Launch
+
+The verified local topology is:
+
+| Component | Address |
+|---|---|
+| platform | `127.0.0.1:8091` |
+| seat / M1 | `127.0.0.1:8092` |
+| approval / M2 | `127.0.0.1:8093` |
+| repair / M3 | `127.0.0.1:8094` |
+| local gateway | `127.0.0.1:18171` |
+| isolated Mailpit SMTP / Web | `127.0.0.1:1125` / `8125` |
+| verification Vite | `127.0.0.1:5176` |
+
+The repository's existing smoke stack is already running in the current project environment. To reuse it and launch only a fresh Vite instance:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\launch.ps1" -ReuseCurrent
+```
+
+To launch the complete isolated native stack, prepare `.env.local` with `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, an optional `CAMPUS_MAILPIT_EXE`, and a Java 21 `JAVA_HOME`. Build the executable jars once if needed:
+
+```powershell
+mvn -B -f backend/pom.xml package -DskipTests
+& ".\.codex\skills\verify-campus-resource-platform\scripts\launch.ps1"
+```
+
+`launch.ps1` does not download software, install npm packages, create databases, or reset data. It refuses to start a new stack on occupied ports. Mailpit at 1125/8125 can be reused, or started with `-StartMailpit` when `CAMPUS_MAILPIT_EXE` is configured. Vite is launched on 5176 so the daily 5173/5175 instances are not disturbed.
+
+The isolated launch requires the `campus_smoke` database and the existing jar artifacts. A successful launch writes a state manifest under the system temporary directory and returns ready only after every service readiness endpoint and the gateway page responds.
+
+### Teardown
+
+Use the cleanup script after every run:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1"
+```
+
+When launched with `-ReuseCurrent`, cleanup stops only the Vite process started by the launch. When launched as a full isolated stack, cleanup stops only the processes recorded by this skill. Evidence under `docs/m3-current-state-2026-12-10/verification-runs/` is never removed.
+
+## Doctor
+
+Run this before driving an unfamiliar or uncertain stack:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\doctor.ps1" -ReuseCurrent
+```
+
+The doctor checks the repository, `.env.local` key presence, Java/Node/Playwright availability, service readiness, gateway health, Mailpit, frontend proxy configuration, browser URL, and the current Git commit. It prints a JSON report without passwords or tokens. A non-ready report is a valid result; do not weaken checks by substituting a different database or service.
+
+For a full isolated launch, omit `-ReuseCurrent`. Doctor does not start, stop, migrate, or modify anything.
+
+## Drive
+
+Use Playwright CLI with Chromium and one named session per role. Always capture a fresh snapshot before choosing an element reference:
+
+```powershell
+cmd /c playwright-cli.cmd -s=student1 open http://127.0.0.1:5176 --browser=chromium --headed
+cmd /c playwright-cli.cmd -s=student1 snapshot --filename "$evidence/snapshots/student-login.yml"
+```
+
+The stable user-visible handles in this app are accessible names such as `校园账号`, `密码`, `登录`, `退出登录`, `物业报修`, `新建报修`, `报修教室`, `故障描述`, `提交报修`, `刷新工单`, `验收通过`, `退回返修`, and `确认验收`. Prefer `find` and snapshot references over CSS or page coordinates:
+
+```powershell
+cmd /c playwright-cli.cmd -s=student1 find "物业报修"
+cmd /c playwright-cli.cmd -s=student1 click <ref-from-snapshot>
+```
+
+Role sessions are independent browser contexts. Use `student1`, `student2`, `dispatcher`, `tech1`, `tech2`, `applicant`, `deptreview`, `venuereview`, `sysadmin`, `ops`, and a new session name for a repeated role when testing multiple accounts.
+
+Read the feature map before choosing a journey:
+
+- `features/normal-repair.md`
+- `features/roles-and-reassignment.md`
+- `features/multi-ticket-blocks.md`
+- `features/pending-recovery.md`
+- `features/production-build.md`
+
+The three-source evidence standard applies:
+
+1. A real user action in Chromium.
+2. The resulting page state, API response, and Console entry.
+3. A side effect in the database, Mailpit, audit, or another participating service.
+
+Do not call an API endpoint in place of a browser action when the feature is defined as a browser journey. API setup for a room, seed account, or fault precondition is allowed when the feature file explicitly labels it as setup.
+
+## Evidence
+
+Create a run directory before driving:
+
+```powershell
+$evidence = & ".\.codex\skills\verify-campus-resource-platform\scripts\new-evidence.ps1" -Label m3
+```
+
+The helper creates:
+
+```text
+docs/m3-current-state-2026-12-10/verification-runs/<timestamp>/
+  metadata.json
+  snapshots/
+  screenshots/
+  network/
+  console/
+  database/
+  mail/
+  notes/
+```
+
+The run directory is created under the ignored investigation directory when that directory is ignored by the current worktree. If the current worktree does not ignore it, the helper falls back to `%TEMP%/campus-resource-platform-verify/evidence`; pass `-EvidenceRoot` to choose another local directory. Save page snapshots with `playwright-cli snapshot --filename`, screenshots with `--full-page`, and request/Console output under the matching directories. For API evidence, save the status, duration, response body, and correlation number; never save cookies, CSRF values, passwords, or the internal service token.
+
+For database evidence, use `psql` against `campus_smoke` and query by the unique room, reporter, or BX reference created by this run. Never query or mutate `campus`. For mail evidence, query Mailpit at `http://127.0.0.1:8125` and match the BX/JS/ZW reference from the same run.
+
+The proof is incomplete if only the final DOM is captured. Capture the initiating action, the transition/feedback, and the observable final state. Preserve the run directory after cleanup.
+
+## Cleanup
+
+Run:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1"
+```
+
+Cleanup never kills processes by name. It verifies the recorded PID and start time, stops only processes started by `launch.ps1`, closes this run's named Playwright sessions with `close`, removes the temporary state manifest, and leaves the evidence directory intact. It does not remove test rooms or audit rows from `campus_smoke`; those are append-only evidence unless a separate reviewed database reset is explicitly requested.
+
+## Helpers
+
+- `scripts/launch.ps1` launches the verification frontend and, when requested, the isolated native services.
+- `scripts/doctor.ps1` performs read-only readiness and tool checks.
+- `scripts/cleanup.ps1` stops only recorded processes.
+- `scripts/new-evidence.ps1` creates the evidence layout and metadata.
+- `scripts/gateway.js` preserves the browser-facing `/api` paths to the four services.
+- `scripts/prepare-room.py` creates one isolated smoke room and seat; it never prints credentials.
+
+The helpers deliberately use `JAVA_HOME`, `CAMPUS_PSQL`, `npm.cmd`, `node`, `python`, `psql`, `playwright-cli.cmd`, `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, and `CAMPUS_MAILPIT_EXE` from the environment or the repository's ignored `.env.local`. They do not contain a personal checkout path or fixed process IDs.
