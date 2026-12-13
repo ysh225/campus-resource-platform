@@ -1158,7 +1158,13 @@ function Test-SpringHealth([string]$url, [int]$timeout = 3) {
     if ([int]$response.StatusCode -lt 200 -or [int]$response.StatusCode -ge 300) {
       return $false
     }
-    $health = [string]$response.Content | ConvertFrom-Json -ErrorAction Stop
+    $content = $response.Content
+    if ($content -is [byte[]]) {
+      $content = [Text.Encoding]::UTF8.GetString($content)
+    } else {
+      $content = [string]$content
+    }
+    $health = $content | ConvertFrom-Json -ErrorAction Stop
     $status = $health.PSObject.Properties["status"]
     return $null -ne $status -and [string]$status.Value -ceq "UP"
   } catch {

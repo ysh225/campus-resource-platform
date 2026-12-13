@@ -34,6 +34,41 @@ mvn -B -f backend/pom.xml package -DskipTests
 
 The isolated launch requires the `campus_smoke` database and the existing jar artifacts. A successful launch writes a schema version 2 state manifest under a worktree-specific temporary directory and returns ready only after every service readiness endpoint and the gateway page responds. The manifest records a unique run ID, worktree root, sanitized database target, process identities, and inherited kernel ownership markers. It never stores passwords, tokens, the full environment, or raw command lines.
 
+`-AllowDatabaseWrites` is a per-run authorization. It must be present explicitly for bootstrap and for every fixture prepare or finalize command; no environment variable can grant it.
+
+### Fixture lifecycle
+
+After a successful launch, prepare the M3 E2E fixture:
+
+```powershell
+$state = & ".\.codex\skills\verify-campus-resource-platform\scripts\find-state.ps1"
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-prepare.ps1" `
+  -StatePath $state -AllowDatabaseWrites
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-validate.ps1" `
+  -StatePath $state -CheckHttp
+```
+
+The manifest is `<state>.fixture.json`. It records the exact run ID, sanitized database identity, six disposable accounts, building, room, seats, permissions, and a run ownership token. It never stores a password, Cookie, token, or full environment.
+
+The fixture reuses the local `CAMPUS_DEMO_PASSWORD` only as the test password. Treat that value as a test secret. Do not print it, copy it into Playwright artifacts, or commit it.
+
+If preparation or the caller stops unexpectedly:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-recover.ps1" -StatePath $state
+```
+
+Finalize fixture data before process cleanup:
+
+```powershell
+$runId = (Get-Content "$state.fixture.json" -Raw | ConvertFrom-Json).runId
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-finalize.ps1" `
+  -StatePath $state -AllowDatabaseWrites
+& ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1" -StatePath $state -ExpectedRunId $runId
+```
+
+Finalize fails closed when business rows still reference the owned room or accounts. In that case the manifest and business evidence are retained. The append-only fixture audit record is always retained.
+
 ### Teardown
 
 Use the cleanup script after every run:
@@ -128,15 +163,21 @@ Run:
 
 Cleanup never kills processes by name or listening port. It verifies the recorded PID, UTC start time, executable path, worktree root, run ID, and ownership flag. It stops only processes and verified descendants started by `launch.ps1`, closes this run's named Playwright sessions with `close`, removes the temporary state manifest only after process cleanup succeeds, and leaves the evidence directory intact. It does not remove test rooms or audit rows from `campus_smoke`; those are append-only evidence unless a separate reviewed database reset is explicitly requested.
 
+Finalize the fixture before cleanup so this run's accounts, grants, building, room, seats, sessions, and outbox rows are removed through the guarded ownership path. Audit records remain.
+
 ## Helpers
 
 - `scripts/launch.ps1` launches the verification frontend and, when requested, the isolated native services.
+- `scripts/find-state.ps1` prints the current worktree's default verification State path after checking it exists.
 - `scripts/doctor.ps1` performs read-only readiness and tool checks.
 - `scripts/cleanup.ps1` validates the current worktree run and stops only recorded processes and verified descendants.
 - `scripts/run-state.ps1` defines the version 2 run manifest, atomic save, worktree lock, and process-tree verification.
 - `scripts/process-ownership.ps1` provides suspended process creation and startup-only Job Object protection.
 - `scripts/new-evidence.ps1` creates the evidence layout and metadata.
 - `scripts/gateway.js` preserves the browser-facing `/api` paths to the four services.
-- `scripts/prepare-room.py` creates one isolated smoke room and seat; it never prints credentials.
+- `scripts/fixture-prepare.ps1`, `fixture-validate.ps1`, `fixture-recover.ps1`, and `fixture-finalize.ps1` own the guarded database fixture lifecycle.
+- `scripts/fixtures.ps1` is the single database write boundary for fixture lifecycle operations.
+- `scripts/fixture-http-probe.py` performs no browser login; it validates fixture accounts, grants, and room visibility through the Vite proxy.
+- `scripts/prepare-room.py` is a legacy helper and must not be used as a fixture entry point.
 
 The helpers deliberately use `JAVA_HOME`, `CAMPUS_PSQL`, `npm.cmd`, `node`, `python`, `psql`, `playwright-cli.cmd`, `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, and `CAMPUS_MAILPIT_EXE` from the environment or the repository's ignored `.env.local`. They do not contain a personal checkout path or fixed process IDs.
