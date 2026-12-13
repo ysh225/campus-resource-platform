@@ -28,9 +28,9 @@ export interface CampusFixtureManifest {
   repoRoot: string
   lifecycle: 'READY'
   targetDatabase: {
-    host: '127.0.0.1'
+    host: '127.0.0.1' | 'db'
     port: 5432
-    databaseName: 'campus_smoke'
+    databaseName: 'campus_smoke' | 'campus'
   }
   ownership: {
     token: string
@@ -55,12 +55,20 @@ function assertNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-function assertManifest(value: unknown): asserts value is CampusFixtureManifest {
+function assertManifest(
+  value: unknown,
+  environment: NodeJS.ProcessEnv,
+): asserts value is CampusFixtureManifest {
   if (!value || typeof value !== 'object') {
     throw new Error('Invalid campus fixture manifest')
   }
   const manifest = value as Partial<CampusFixtureManifest>
   const runId = manifest.runId
+  const target = manifest.targetDatabase
+  const localTarget =
+    target?.host === '127.0.0.1' && target.databaseName === 'campus_smoke'
+  const ciTarget =
+    environment.CI === 'true' && target?.host === 'db' && target.databaseName === 'campus'
   if (
     manifest.schemaVersion !== 1 ||
     manifest.owner !== 'verify-campus-resource-platform-fixture' ||
@@ -68,9 +76,8 @@ function assertManifest(value: unknown): asserts value is CampusFixtureManifest 
     typeof runId !== 'string' ||
     !/^[0-9a-f]{32}$/.test(runId) ||
     !assertNonEmptyString(manifest.repoRoot) ||
-    manifest.targetDatabase?.host !== '127.0.0.1' ||
-    manifest.targetDatabase.port !== 5432 ||
-    manifest.targetDatabase.databaseName !== 'campus_smoke'
+    target?.port !== 5432 ||
+    (!localTarget && !ciTarget)
   ) {
     throw new Error('Invalid campus fixture manifest')
   }
@@ -130,7 +137,7 @@ export function loadCampusFixture(
   const value: unknown = JSON.parse(
     readFileSync(path.resolve(manifestPath), 'utf8'),
   )
-  assertManifest(value)
+  assertManifest(value, environment)
   return value
 }
 

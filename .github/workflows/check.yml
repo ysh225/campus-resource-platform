@@ -5,6 +5,7 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
@@ -31,6 +32,7 @@ jobs:
       - run: mvn -B -f backend/pom.xml verify
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -42,29 +44,57 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm test
+      - run: npm run typecheck:e2e
       - run: npm run build
   compose-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     needs: [backend, frontend]
     env:
-      COMPOSE_PROJECT_NAME: campus-ci
-      CAMPUS_WEB_PORT: '18170'
-      CAMPUS_DB_PASSWORD: disposable-ci-db
-      CAMPUS_DEMO_PASSWORD: '123123'
+      COMPOSE_PROJECT_NAME: campus-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+      CAMPUS_WEB_PORT: '5176'
+      CAMPUS_DB_PASSWORD: ci-db-${{ github.run_id }}-${{ github.run_attempt }}
+      CAMPUS_DEMO_PASSWORD: ci-demo-${{ github.run_id }}-${{ github.run_attempt }}
       CAMPUS_DEMO_INSTANT: '2026-12-07T01:00:00Z'
+      CAMPUS_FIXTURE_MANIFEST: ${{ github.workspace }}/ci-artifacts/fixture.json
+      CAMPUS_BUSINESS_OBSERVATIONS: ${{ github.workspace }}/ci-artifacts/business-observations.jsonl
+      PLAYWRIGHT_BASE_URL: http://127.0.0.1:5176
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose up --build --wait --wait-timeout 180
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Playwright
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - run: docker compose up --build --wait --wait-timeout 300
       - run: python3 scripts/smoke.py
       - run: python3 scripts/smoke-operations.py
       - run: python3 scripts/smoke-approvals.py
       - run: python3 scripts/smoke-repairs.py
       - run: python3 scripts/smoke-approval-recovery.py --project "$COMPOSE_PROJECT_NAME"
       - run: python3 scripts/smoke-recovery.py --project "$COMPOSE_PROJECT_NAME"
+      - name: Prepare CI fixture
+        run: python3 deploy/ci-fixture.py
+      - name: Run 14 Playwright E2E tests
+        working-directory: frontend
+        run: npm run test:e2e -- --reporter=line --workers=1 --retries=0
+      - name: Verify CI fixture and business observations
+        run: python3 deploy/ci-fixture.py --verify
       - if: failure()
         run: docker compose logs --tail 80
       - if: always()
-        run: docker compose down -v
+        shell: bash
+        run: |
+          docker compose ps
+          docker compose down -v --remove-orphans
+          remaining="$(docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME")"
+          test -z "$remaining"
   deploy-shared-test:
     needs: compose-smoke
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && vars.CAMPUS_SHARED_TEST_ENABLED == 'true'

@@ -128,6 +128,16 @@ Business deletion is a separate operation with two explicit switches:
 
 The finalizer requires all services to be stopped. It deletes exact inventoried business IDs and the Fixture in one transaction, then preserves append-only audit rows. If inventory changed, foreign references exist, commands could still run because services are active, or the manifest is damaged, it fails closed and keeps recovery evidence.
 
+## Linux GitHub Actions
+
+The CI browser URL remains `http://127.0.0.1:5176`. GitHub Actions maps that host port to the existing Compose `web` service, which serves the production frontend build through Nginx and proxies `/api` to the four Spring services.
+
+`deploy/ci-fixture.py` creates eight run-specific accounts plus one building, room, and two seats in the run's isolated PostgreSQL container. Its manifest uses `db:5432/campus`; `fixture.ts` accepts that target only when `CI=true`. Windows continues to require `127.0.0.1:5432/campus_smoke`.
+
+The E2E job runs the locked `@playwright/test` version with Chromium, `workers=1`, and `retries=0`. Authentication and repair tests keep trace capture disabled, and CI uses the line reporter so no HTML report is generated.
+
+Cleanup runs `docker compose down -v --remove-orphans` for the unique project on success, failure, and cancellation. No global Docker prune is used.
+
 ## Trace and authentication artifact safety
 
 Treat every Playwright artifact as potentially sensitive.

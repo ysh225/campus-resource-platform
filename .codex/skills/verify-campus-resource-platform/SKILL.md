@@ -228,3 +228,20 @@ Finalize the fixture before cleanup so this run's accounts, grants, building, ro
 - `scripts/prepare-room.py` is a legacy helper and must not be used as a fixture entry point.
 
 The helpers deliberately use `JAVA_HOME`, `CAMPUS_PSQL`, `npm.cmd`, `node`, `python`, `psql`, `playwright-cli.cmd`, `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, and `CAMPUS_MAILPIT_EXE` from the environment or the repository's ignored `.env.local`. They do not contain a personal checkout path or fixed process IDs.
+
+## Linux CI
+
+GitHub Actions reuses `compose.yaml` with a unique `campus-e2e-<run-id>-<attempt>` project. It does not load `.env.local` and does not use the Windows Job Object, Ownership Event, Handoff, or PowerShell Fixture scripts.
+
+The browser path is:
+
+```text
+Chromium -> http://127.0.0.1:5176
+  -> compose web container (production Vite build served by Nginx)
+  -> platform / seat / approval / repair
+  -> run-scoped campus PostgreSQL container
+```
+
+`deploy/ci-fixture.py` verifies the Compose project label, database container health, `current_database()`, `current_user()`, and Flyway history before creating eight run-specific accounts, one building, one room, two seats, grants, and the Fixture audit. Its manifest uses the CI-only `db:5432/campus` target and is accepted by `fixture.ts` only when `CI=true`.
+
+CI runs all 14 formal Playwright tests with one worker and zero retries. A successful run verifies the Fixture inventory and every business observation against the run accounts/room. Success, failure, and cancellation all execute `docker compose down -v --remove-orphans`; cleanup then asserts no containers remain with this project's Compose label. No global Docker prune is used.
