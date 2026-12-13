@@ -8,6 +8,8 @@ export const fixtureRoles = [
   'technicianA',
   'technicianB',
   'admin',
+  'deptReviewer',
+  'venueReviewer',
 ] as const
 
 export type FixtureRole = (typeof fixtureRoles)[number]

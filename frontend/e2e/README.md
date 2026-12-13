@@ -5,8 +5,10 @@ This directory contains the project-local Playwright Test setup and formal authe
 ## Specifications
 
 - `e2e/specs/auth.spec.ts`: formal Chromium authentication, session persistence, BrowserContext isolation, role visibility, and CSRF/Cookie contract tests (`AUTH-01` through `AUTH-07`).
-- `e2e/auth.ts`: sanitized login/logout UI helpers (entering passwords via `locator.evaluate` so Playwright HTML reports never record plaintext passwords in step titles) and console/network diagnostics.
-- `e2e/fixture.ts`: strict loader for the Verification Skill's `READY` fixture manifest.
+- `e2e/specs/repair.spec.ts`: M3 core repair creation, BX references, full lifecycle, persistence, return/rework, technician reassignment, and multi-role permission isolation (`M3-E2E-01` through `M3-E2E-05`, `M3-E2E-08`).
+- `e2e/specs/repair-integration.spec.ts`: same-room dual repair tickets with independent M1 blocks and M1/M2 cross-module integration (`M3-E2E-06`, `M3-E2E-07`).
+- `e2e/auth.ts`, `e2e/repair-helpers.ts`: sanitized login/logout and M3 UI helpers (entering passwords via `locator.evaluate` so Playwright HTML reports never record plaintext passwords in step titles) and console/network diagnostics.
+- `e2e/fixture.ts`, `e2e/business.ts`: strict loader for the Verification Skill's `READY` fixture manifest and safe business-observation recorder.
 
 ## Commands
 
@@ -66,7 +68,7 @@ $env:CAMPUS_DEMO_PASSWORD = (Get-Content ".env.local" |
 
 Import `loadCampusFixture`, `fixtureAccount`, or `fixtureCredentials` from `e2e/fixture.ts`. The loader rejects a missing, malformed, non-READY, or non-`campus_smoke` manifest. It does not read `.env.local`.
 
-Available roles are `reporterA`, `reporterB`, `dispatcher`, `technicianA`, `technicianB`, and `admin`. Use `manifest.room.id` and `manifest.room.seatIds`; do not infer ownership from a name prefix.
+Available roles are `reporterA`, `reporterB`, `dispatcher`, `technicianA`, `technicianB`, `admin`, `deptReviewer`, and `venueReviewer`. Use `manifest.room.id` and `manifest.room.seatIds`; do not infer ownership from a name prefix.
 
 `fixtureCredentials` reads the password only from `CAMPUS_DEMO_PASSWORD`. Never put the returned object into titles, annotations, attachments, snapshots, traces, reports, or error messages. Clear both fixture environment variables after the test process exits:
 
@@ -80,6 +82,51 @@ Remove-Item Env:CAMPUS_DEMO_PASSWORD
 ```
 
 The finalizer is conservative. If repair orders, applications, reservations, holds, or repair blocks still reference the fixture, it preserves the manifest and returns failure instead of deleting business evidence. The later E2E work package must explicitly decide whether those rows are evidence to retain or implement a separately reviewed business-data cleanup.
+
+## Business data observations
+
+For tests that create repair orders, room applications, or reservations, set a run-specific observation file:
+
+```powershell
+$env:CAMPUS_BUSINESS_OBSERVATIONS = "$state.business-observations.jsonl"
+```
+
+Record only safe identifiers through `recordBusinessObservation` from `e2e/business.ts`:
+
+```ts
+import { recordBusinessObservation } from './business'
+
+recordBusinessObservation({
+  kind: 'repair',
+  id: repair.id,
+  reference: repair.reference,
+  label: 'ticket-one',
+})
+```
+
+The helper writes kind, UUID, BX/JS/ZW reference, and an optional short label. It does not write request bodies, passwords, Cookies, CSRF values, or descriptions.
+
+The observation file is diagnostic evidence, not an ownership authority. After tests:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-inventory.ps1" `
+  -StatePath $state
+& ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1" `
+  -StatePath $state
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-recover.ps1" `
+  -StatePath $state
+```
+
+Business deletion is a separate operation with two explicit switches:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-finalize.ps1" `
+  -StatePath $state `
+  -AllowDatabaseWrites `
+  -AllowBusinessDataDeletion
+```
+
+The finalizer requires all services to be stopped. It deletes exact inventoried business IDs and the Fixture in one transaction, then preserves append-only audit rows. If inventory changed, foreign references exist, commands could still run because services are active, or the manifest is damaged, it fails closed and keeps recovery evidence.
 
 ## Trace and authentication artifact safety
 

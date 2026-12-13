@@ -49,10 +49,10 @@ function ValidationJson($plan, [hashtable]$permissionOverrides = @{}) {
     }
   }
   return ([ordered]@{
-    accountCount = 6
+    accountCount = 8
     usernames = @($plan.accounts | ForEach-Object { [string]$_.username } | Sort-Object)
     studentCount = 2
-    staffCount = 4
+    staffCount = 6
     roomMatch = $true
     seatCount = 2
     managerMatch = $true
@@ -61,7 +61,7 @@ function ValidationJson($plan, [hashtable]$permissionOverrides = @{}) {
     techBPermission = $true
     adminPermission = $true
     reporterPermissions = 2
-    grantAccountCount = 4
+    grantAccountCount = 6
     auditCount = 1
     accountPermissions = $accountPermissions
   } | ConvertTo-Json -Compress -Depth 6)
@@ -156,7 +156,7 @@ try {
         if ($script:inventoryScenario -eq "prepared_no_data") {
           return Result 0 '{"accountCount":0,"buildingCount":0,"roomCount":0,"seatCount":0,"auditCount":1,"preparedAuditCount":1,"finalizedAuditCount":0}'
         }
-        return Result 0 '{"accountCount":6,"buildingCount":1,"roomCount":1,"seatCount":2,"auditCount":1,"preparedAuditCount":1,"finalizedAuditCount":0}'
+        return Result 0 '{"accountCount":8,"buildingCount":1,"roomCount":1,"seatCount":2,"auditCount":1,"preparedAuditCount":1,"finalizedAuditCount":0}'
       }
       "Prepare" {
         if ($script:prepareScenario -eq "fail") {

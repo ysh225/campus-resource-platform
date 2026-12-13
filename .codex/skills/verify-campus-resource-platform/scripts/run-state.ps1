@@ -108,6 +108,12 @@ function Assert-CampusStatePathAvailable {
   if (Test-Path -LiteralPath $recoveryPath -PathType Leaf) {
     throw "A verification recovery record exists and must be reviewed before starting another run."
   }
+  if (Test-Path -LiteralPath ($StatePath + ".fixture.json") -PathType Leaf) {
+    throw "A fixture manifest exists and must be finalized or recovered before starting another run."
+  }
+  if (Test-Path -LiteralPath ($StatePath + ".business.json") -PathType Leaf) {
+    throw "A business cleanup record exists and must be finalized or recovered before starting another run."
+  }
   $handoffs = @(Get-CampusHandoffRecords -StatePath $StatePath)
   if ($handoffs.Count -gt 0) {
     throw "A verification process handoff record exists and must be recovered before starting another run."

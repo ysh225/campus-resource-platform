@@ -79,6 +79,20 @@ function New-CampusFixturePlan {
       accountRole = "STAFF"
       permissions = @("AUTH_MANAGE", "ROOM_MANAGE", "SETTINGS_MANAGE", "AUDIT_READ")
       seed = "sysadmin"
+    },
+    [ordered]@{
+      role = "deptReviewer"
+      username = "e2e_${token}_dept_reviewer"
+      accountRole = "STAFF"
+      permissions = @("DEPT_APPROVE")
+      seed = "deptreview"
+    },
+    [ordered]@{
+      role = "venueReviewer"
+      username = "e2e_${token}_venue_reviewer"
+      accountRole = "STAFF"
+      permissions = @("VENUE_APPROVE")
+      seed = "venuereview"
     }
   )
   return [ordered]@{

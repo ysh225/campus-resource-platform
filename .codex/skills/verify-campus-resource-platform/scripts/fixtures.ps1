@@ -78,36 +78,50 @@ function Invoke-CampusFixturePsql {
   )
 
   $psql = Resolve-CampusFixturePsqlExecutable
-  $psqlArguments = @(
-    "-X",
-    "-w",
-    "-v", "ON_ERROR_STOP=1",
-    "-h", $Context.Target.Host,
-    "-p", [string]$Context.Target.Port,
-    "-U", (ConvertTo-WindowsCommandLineArgument $Context.Config["CAMPUS_SMOKE_DB_USER"]),
-    "-d", $Context.Target.DatabaseName,
-    "-q",
-    "-At",
-    "-F", (ConvertTo-WindowsCommandLineArgument "|"),
-    "-c", (ConvertTo-WindowsCommandLineArgument $Sql)
-  ) -join " "
-  $psqlEnvironment = New-IsolatedProcessEnvironment -Role Psql -ExecutablePath $psql `
-    -DatabasePassword $Context.Config["CAMPUS_SMOKE_DB_PASSWORD"]
-  $spec = [pscustomobject]@{
-    Purpose = $Purpose
-    FileName = $psql
-    Arguments = $psqlArguments
-    WorkingDirectory = $Context.Root
-    Environment = $psqlEnvironment
-    TimeoutSeconds = $TimeoutSeconds
-    Sql = $Sql
+  $sqlTempDir = if ($Context.StatePath) {
+    $parent = Split-Path -Parent ([IO.Path]::GetFullPath([string]$Context.StatePath))
+    if (-not [string]::IsNullOrWhiteSpace($parent) -and (Test-Path -LiteralPath $parent -PathType Container)) { $parent } else { [IO.Path]::GetTempPath() }
+  } else {
+    [IO.Path]::GetTempPath()
   }
-  if ($ProcessExecutor) {
-    return & $ProcessExecutor $spec
+  $sqlFile = Join-Path $sqlTempDir ("campus-psql-" + [guid]::NewGuid().ToString("N") + ".sql")
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [IO.File]::WriteAllText($sqlFile, $Sql, $utf8NoBom)
+  try {
+    $psqlArguments = @(
+      "-X",
+      "-w",
+      "-v", "ON_ERROR_STOP=1",
+      "-h", $Context.Target.Host,
+      "-p", [string]$Context.Target.Port,
+      "-U", (ConvertTo-WindowsCommandLineArgument $Context.Config["CAMPUS_SMOKE_DB_USER"]),
+      "-d", $Context.Target.DatabaseName,
+      "-q",
+      "-At",
+      "-F", (ConvertTo-WindowsCommandLineArgument "|"),
+      "-f", (ConvertTo-WindowsCommandLineArgument $sqlFile)
+    ) -join " "
+    $psqlEnvironment = New-IsolatedProcessEnvironment -Role Psql -ExecutablePath $psql `
+      -DatabasePassword $Context.Config["CAMPUS_SMOKE_DB_PASSWORD"]
+    $spec = [pscustomobject]@{
+      Purpose = $Purpose
+      FileName = $psql
+      Arguments = $psqlArguments
+      WorkingDirectory = $Context.Root
+      Environment = $psqlEnvironment
+      TimeoutSeconds = $TimeoutSeconds
+      Sql = $Sql
+      SqlFilePath = $sqlFile
+    }
+    if ($ProcessExecutor) {
+      return & $ProcessExecutor $spec
+    }
+    return Invoke-IsolatedProcess -FileName $psql -Arguments $psqlArguments `
+      -WorkingDirectory $Context.Root -Environment $psqlEnvironment `
+      -TimeoutSeconds $TimeoutSeconds
+  } finally {
+    Remove-Item -LiteralPath $sqlFile -Force -ErrorAction SilentlyContinue
   }
-  return Invoke-IsolatedProcess -FileName $psql -Arguments $psqlArguments `
-    -WorkingDirectory $Context.Root -Environment $psqlEnvironment `
-    -TimeoutSeconds $TimeoutSeconds
 }
 
 function Assert-CampusFixtureDatabaseIdentity {
@@ -211,7 +225,7 @@ END
 SELECT pg_advisory_xact_lock(hashtext('campus_smoke:m3-e2e-fixture'));
 DO `$fixture`$
 BEGIN
-  IF (SELECT count(*) FROM identity_account WHERE username IN ('student1','dispatcher','tech1','tech2','sysadmin')) <> 5 THEN
+  IF (SELECT count(*) FROM identity_account WHERE username IN ('student1','dispatcher','tech1','tech2','sysadmin','deptreview','venuereview')) <> 7 THEN
     RAISE EXCEPTION 'fixture seed accounts are incomplete';
   END IF;
 END
@@ -308,10 +322,10 @@ function Assert-CampusFixtureDatabaseValidation {
   )
   $actualNames = @($value.usernames | ForEach-Object { [string]$_ } | Sort-Object)
   if (@($value.PSObject.Properties.Name).Count -ne 15 -or
-      [int]$value.accountCount -ne 6 -or
+      [int]$value.accountCount -ne 8 -or
       ($actualNames -join "`n") -cne ($expectedNames -join "`n") -or
       [int]$value.studentCount -ne 2 -or
-      [int]$value.staffCount -ne 4 -or
+      [int]$value.staffCount -ne 6 -or
       $value.roomMatch -ne $true -or
       [int]$value.seatCount -ne 2 -or
       $value.managerMatch -ne $true -or
@@ -320,7 +334,7 @@ function Assert-CampusFixtureDatabaseValidation {
       $value.techBPermission -ne $true -or
       $value.adminPermission -ne $true -or
       [int]$value.reporterPermissions -ne 2 -or
-      [int]$value.grantAccountCount -ne 4 -or
+      [int]$value.grantAccountCount -ne 6 -or
       [int]$value.auditCount -ne 1 -or
       $null -eq $value.accountPermissions) {
     throw "Fixture database validation failed."

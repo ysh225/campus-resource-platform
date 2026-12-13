@@ -69,6 +69,50 @@ $runId = (Get-Content "$state.fixture.json" -Raw | ConvertFrom-Json).runId
 
 Finalize fails closed when business rows still reference the owned room or accounts. In that case the manifest and business evidence are retained. The append-only fixture audit record is always retained.
 
+### Business data lifecycle
+
+Business rows created by M3 E2E tests use a separate inventory and deletion authorization. Keep `CAMPUS_BUSINESS_OBSERVATIONS` pointed at the run-specific observation file while tests run:
+
+```powershell
+$env:CAMPUS_BUSINESS_OBSERVATIONS = "$state.business-observations.jsonl"
+```
+
+After the tests, inventory the exact run-owned business rows while the services are still running:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-inventory.ps1" `
+  -StatePath $state
+```
+
+This writes `$state.business.json`. It records exact repair, application, reservation, command, block, notification, and observation identifiers. It never trusts an ID supplied by a test unless the database independently shows it belongs to the Fixture accounts or room.
+
+Stop the services before deleting business data:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1" `
+  -StatePath $state -ExpectedRunId $runId
+```
+
+Process cleanup removes `state.json` but deliberately preserves the Fixture and business manifests. Verify that the stopped-run inventory is still recoverable:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-recover.ps1" `
+  -StatePath $state
+```
+
+Business deletion requires both explicit switches:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-finalize.ps1" `
+  -StatePath $state `
+  -AllowDatabaseWrites `
+  -AllowBusinessDataDeletion
+```
+
+The finalizer refuses when the state still exists, a verification port is occupied, another database session is active, inventory changed after the manifest, foreign data references Fixture resources, or the Fixture ownership audit is missing. It deletes only the exact inventoried IDs in one transaction, asserts zero rows afterward, and preserves `audit_event`.
+
+`fixture-finalize.ps1` keeps its conservative behavior. It never deletes business data and does not accept `-AllowBusinessDataDeletion`.
+
 ### Teardown
 
 Use the cleanup script after every run:
@@ -178,6 +222,9 @@ Finalize the fixture before cleanup so this run's accounts, grants, building, ro
 - `scripts/fixture-prepare.ps1`, `fixture-validate.ps1`, `fixture-recover.ps1`, and `fixture-finalize.ps1` own the guarded database fixture lifecycle.
 - `scripts/fixtures.ps1` is the single database write boundary for fixture lifecycle operations.
 - `scripts/fixture-http-probe.py` performs no browser login; it validates fixture accounts, grants, and room visibility through the Vite proxy.
+- `scripts/fixture-business-inventory.ps1` discovers and records exact run-owned business IDs.
+- `scripts/fixture-business-recover.ps1` verifies a stopped run's business inventory without changing data.
+- `scripts/fixture-business-finalize.ps1` performs explicitly authorized transactional business cleanup and Fixture cleanup.
 - `scripts/prepare-room.py` is a legacy helper and must not be used as a fixture entry point.
 
 The helpers deliberately use `JAVA_HOME`, `CAMPUS_PSQL`, `npm.cmd`, `node`, `python`, `psql`, `playwright-cli.cmd`, `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, and `CAMPUS_MAILPIT_EXE` from the environment or the repository's ignored `.env.local`. They do not contain a personal checkout path or fixed process IDs.
