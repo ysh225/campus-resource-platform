@@ -257,7 +257,7 @@ try {
   $launcherText = Get-Content -Raw -Encoding utf8 `
     (Join-Path (Split-Path -Parent $PSScriptRoot) "start-isolated-child.ps1")
   $removeIndex = $launcherText.IndexOf("Remove-Item", [System.StringComparison]::Ordinal)
-  $startIndex = $launcherText.IndexOf("Start-Process", [System.StringComparison]::Ordinal)
+  $startIndex = $launcherText.IndexOf("[CampusProcessOwnership]::StartSuspended", [System.StringComparison]::Ordinal)
   if ($removeIndex -lt 0 -or $startIndex -le $removeIndex -or
       $launcherText.IndexOf("CAMPUS_DB_PASSWORD", [System.StringComparison]::Ordinal) -ge 0 -or
       $launcherText.IndexOf("CAMPUS_INTERNAL_TOKEN", [System.StringComparison]::Ordinal) -ge 0) {

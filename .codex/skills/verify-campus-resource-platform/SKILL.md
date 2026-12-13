@@ -23,22 +23,16 @@ The verified local topology is:
 | isolated Mailpit SMTP / Web | `127.0.0.1:1125` / `8125` |
 | verification Vite | `127.0.0.1:5176` |
 
-The repository's existing smoke stack is already running in the current project environment. To reuse it and launch only a fresh Vite instance:
-
-```powershell
-& ".\.codex\skills\verify-campus-resource-platform\scripts\launch.ps1" -ReuseCurrent
-```
-
-To launch the complete isolated native stack, prepare `.env.local` with `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, an optional `CAMPUS_MAILPIT_EXE`, and a Java 21 `JAVA_HOME`. Build the executable jars once if needed:
+`-ReuseCurrent` is disabled. The helper starts a fresh isolated stack or fails closed. Prepare `.env.local` with `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, an optional `CAMPUS_MAILPIT_EXE`, and a Java 21 `JAVA_HOME`. Build the executable jars once if needed:
 
 ```powershell
 mvn -B -f backend/pom.xml package -DskipTests
-& ".\.codex\skills\verify-campus-resource-platform\scripts\launch.ps1"
+& ".\.codex\skills\verify-campus-resource-platform\scripts\launch.ps1" -AllowDatabaseWrites
 ```
 
-`launch.ps1` does not download software, install npm packages, create databases, or reset data. It refuses to start a new stack on occupied ports. Mailpit at 1125/8125 can be reused, or started with `-StartMailpit` when `CAMPUS_MAILPIT_EXE` is configured. Vite is launched on 5176 so the daily 5173/5175 instances are not disturbed.
+`launch.ps1` does not download software, install npm packages, create databases, or reset data. It refuses to start a new stack on occupied ports or while another launch or cleanup owns the worktree lock. Mailpit at 1125/8125 can be reused, or started with `-StartMailpit` when `CAMPUS_MAILPIT_EXE` is configured. Vite is launched on 5176 so the daily 5173/5175 instances are not disturbed.
 
-The isolated launch requires the `campus_smoke` database and the existing jar artifacts. A successful launch writes a state manifest under the system temporary directory and returns ready only after every service readiness endpoint and the gateway page responds.
+The isolated launch requires the `campus_smoke` database and the existing jar artifacts. A successful launch writes a schema version 2 state manifest under a worktree-specific temporary directory and returns ready only after every service readiness endpoint and the gateway page responds. The manifest records a unique run ID, worktree root, sanitized database target, process identities, and inherited kernel ownership markers. It never stores passwords, tokens, the full environment, or raw command lines.
 
 ### Teardown
 
@@ -48,19 +42,19 @@ Use the cleanup script after every run:
 & ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1"
 ```
 
-When launched with `-ReuseCurrent`, cleanup stops only the Vite process started by the launch. When launched as a full isolated stack, cleanup stops only the processes recorded by this skill. Evidence under `docs/m3-current-state-2026-12-10/verification-runs/` is never removed.
+Cleanup takes the worktree lock, rejects unknown state schemas and foreign worktrees, verifies PID, UTC start time, executable path, and run ownership, then stops recorded processes and verified descendants. It removes state only after every owned process is stopped or confirmed exited. Evidence under `docs/m3-current-state-2026-12-10/verification-runs/` is never removed.
 
 ## Doctor
 
 Run this before driving an unfamiliar or uncertain stack:
 
 ```powershell
-& ".\.codex\skills\verify-campus-resource-platform\scripts\doctor.ps1" -ReuseCurrent
+& ".\.codex\skills\verify-campus-resource-platform\scripts\doctor.ps1"
 ```
 
-The doctor checks the repository, `.env.local` key presence, Java/Node/Playwright availability, service readiness, gateway health, Mailpit, frontend proxy configuration, browser URL, and the current Git commit. It prints a JSON report without passwords or tokens. A non-ready report is a valid result; do not weaken checks by substituting a different database or service.
+The doctor checks the repository, `.env.local` key presence, Java/Node/Playwright availability, service readiness, gateway health, Mailpit, frontend proxy configuration, browser URL, current Git commit, and whether the current state manifest is trusted. It prints a JSON report without passwords or tokens. A non-ready report is a valid result; do not weaken checks by substituting a different database or service.
 
-For a full isolated launch, omit `-ReuseCurrent`. Doctor does not start, stop, migrate, or modify anything.
+Doctor does not start, stop, migrate, or modify anything.
 
 ## Drive
 
@@ -132,13 +126,15 @@ Run:
 & ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1"
 ```
 
-Cleanup never kills processes by name. It verifies the recorded PID and start time, stops only processes started by `launch.ps1`, closes this run's named Playwright sessions with `close`, removes the temporary state manifest, and leaves the evidence directory intact. It does not remove test rooms or audit rows from `campus_smoke`; those are append-only evidence unless a separate reviewed database reset is explicitly requested.
+Cleanup never kills processes by name or listening port. It verifies the recorded PID, UTC start time, executable path, worktree root, run ID, and ownership flag. It stops only processes and verified descendants started by `launch.ps1`, closes this run's named Playwright sessions with `close`, removes the temporary state manifest only after process cleanup succeeds, and leaves the evidence directory intact. It does not remove test rooms or audit rows from `campus_smoke`; those are append-only evidence unless a separate reviewed database reset is explicitly requested.
 
 ## Helpers
 
 - `scripts/launch.ps1` launches the verification frontend and, when requested, the isolated native services.
 - `scripts/doctor.ps1` performs read-only readiness and tool checks.
-- `scripts/cleanup.ps1` stops only recorded processes.
+- `scripts/cleanup.ps1` validates the current worktree run and stops only recorded processes and verified descendants.
+- `scripts/run-state.ps1` defines the version 2 run manifest, atomic save, worktree lock, and process-tree verification.
+- `scripts/process-ownership.ps1` provides suspended process creation and startup-only Job Object protection.
 - `scripts/new-evidence.ps1` creates the evidence layout and metadata.
 - `scripts/gateway.js` preserves the browser-facing `/api` paths to the four services.
 - `scripts/prepare-room.py` creates one isolated smoke room and seat; it never prints credentials.

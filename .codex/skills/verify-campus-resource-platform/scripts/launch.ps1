@@ -7,7 +7,8 @@ param(
   [string]$StatePath,
   [string]$BackendScriptPath,
   [int[]]$BackendPorts = @(8091, 8092, 8093, 8094, 18171),
-  [int]$ViteReadyTimeoutSeconds = 30
+  [int]$ViteReadyTimeoutSeconds = 30,
+  [string]$RunId
 )
 
 . (Join-Path $PSScriptRoot "common.ps1")
@@ -21,12 +22,28 @@ $root = if ($Root) { (Resolve-Path $Root).Path } else { Find-CampusRoot }
 $statePath = if ($StatePath) {
   [IO.Path]::GetFullPath($StatePath)
 } else {
-  Join-Path (Join-Path ([System.IO.Path]::GetTempPath()) "campus-resource-platform-verify") "state.json"
+  Get-CampusDefaultStatePath -Root $root
 }
 $stateDir = Split-Path -Parent $statePath
 if ([string]::IsNullOrWhiteSpace($stateDir)) {
   throw "StatePath must include a parent directory."
 }
+
+$parsedRunId = [guid]::Empty
+if ([string]::IsNullOrWhiteSpace($RunId)) {
+  $RunId = [guid]::NewGuid().ToString("N")
+} elseif (-not [guid]::TryParse($RunId, [ref]$parsedRunId)) {
+  throw "Invalid verification run identifier."
+} else {
+  $RunId = $parsedRunId.ToString("N")
+}
+
+$runLock = $null
+$state = $null
+$launchIdentities = @()
+try {
+$runLock = Enter-CampusRunLock -Root $root
+Assert-CampusStatePathAvailable -StatePath $statePath
 
 $vitePrerequisites = $null
 if (-not $NoVite) {
@@ -54,21 +71,17 @@ $backendScript = if ($BackendScriptPath) {
 }
 
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-& $backendScript -Root $root -StatePath $statePath `
+& $backendScript -Root $root -StatePath $statePath -RunId $RunId `
   -StartMailpit:$StartMailpit -AllowDatabaseWrites:$AllowDatabaseWrites
-$state = Get-State $statePath
+$state = Read-CampusRunState -StatePath $statePath -ExpectedRepoRoot $root
 if (-not $state) {
   throw "Backend launch did not create a state manifest."
 }
-
-$mailpitProcessName = if (-not [string]::IsNullOrWhiteSpace($env:CAMPUS_MAILPIT_EXE)) {
-  [IO.Path]::GetFileNameWithoutExtension($env:CAMPUS_MAILPIT_EXE)
-} else {
-  "mailpit"
+if ([string]$state.runId -cne $RunId) {
+  throw "Backend launch returned a state manifest for another run."
 }
 
 $vite = $null
-try {
   if ($StartMailpit -and -not (Test-Http "http://127.0.0.1:8125/api/v1/webui" 2)) {
     throw "Mailpit is not ready. Start it with CAMPUS_MAILPIT_EXE or start the existing smoke Mailpit before launching."
   }
@@ -86,37 +99,36 @@ try {
     $viteErr = Join-Path $stateDir "vite.err.log"
     $vite = Start-IsolatedDetachedProcess -FileName $vitePrerequisites.NodePath -Arguments $viteArguments `
       -WorkingDirectory $vitePrerequisites.FrontendDirectory -Environment $viteEnvironment `
-      -OutputPath $viteOut -ErrorPath $viteErr
-    $state | Add-Member -NotePropertyName vite -NotePropertyValue ([ordered]@{
-      pid = $vite.pid
-      startTime = $vite.startTimeUtc
-      port = 5176
-      url = $viteUrl
-    }) -Force
-    $state.createdFrontendEnv = $false
-    Save-State $statePath $state
+      -OutputPath $viteOut -ErrorPath $viteErr -RunId $RunId -RepoRoot $root
+    $launchIdentities += $vite
+    $viteRecord = New-CampusRunProcessRecord -Identity $vite -Name "vite" -Role "vite" `
+      -Port 5176 -CommandLineMarker "vite.js runId=$RunId"
+    $state.processes = @($state.processes) + $viteRecord
+    Save-CampusRunState -StatePath $statePath -State $state -ExpectedRepoRoot $root
+    Remove-CampusHandoffIdentityFile -Identity $vite
     if (-not (Wait-Http $viteUrl $ViteReadyTimeoutSeconds)) {
       throw "Vite did not become ready; inspect $viteOut and $viteErr"
     }
   }
 
-  Save-State $statePath $state
+  Save-CampusRunState -StatePath $statePath -State $state -ExpectedRepoRoot $root
 } catch {
   $launchFailure = $_
-  $launchIdentities = @()
-  try {
-    $launchIdentities = @(Get-LaunchStateIdentities -State $state -MailpitProcessName $mailpitProcessName)
-  } catch {
-    throw "Launch failed and owned process rollback could not be verified."
-  }
-  if ($vite -and -not ($launchIdentities | Where-Object { $_.pid -eq $vite.pid -and $_.startTimeUtc -ceq $vite.startTimeUtc })) {
-    $launchIdentities += $vite
-  }
-  $rollback = Invoke-OwnedStartupRollback -StatePath $statePath -Identities $launchIdentities
-  if (-not $rollback.Succeeded) {
-    throw "Launch failed and owned process rollback could not be verified."
+  if ($state) {
+    try {
+      $rollback = Invoke-CampusStartupRollback -StatePath $statePath -State $state -Identities $launchIdentities
+    } catch {
+      throw "Launch failed and owned process rollback could not be verified."
+    }
+    if (-not $rollback.Succeeded) {
+      throw "Launch failed and owned process rollback could not be verified."
+    }
   }
   throw $launchFailure
+} finally {
+  if ($runLock) {
+    Exit-CampusRunLock -Lock $runLock
+  }
 }
 
 Write-Output ([ordered]@{
@@ -125,5 +137,5 @@ Write-Output ([ordered]@{
   frontend = "http://127.0.0.1:5176"
   gateway = "http://127.0.0.1:18171"
   mailpit = "http://127.0.0.1:8125"
-  reuseBackend = $state.reuseBackend
+  reuseBackend = $false
 } | ConvertTo-Json)

@@ -1,15 +1,29 @@
+[CmdletBinding()]
 param(
   [string]$Root,
   [Parameter(Mandatory = $true)]
   [string]$StatePath,
   [switch]$StartMailpit,
-  [switch]$AllowDatabaseWrites
+  [switch]$AllowDatabaseWrites,
+  [string]$RunId
 )
 
 . (Join-Path $PSScriptRoot "common.ps1")
 
 $root = if ($Root) { (Resolve-Path $Root).Path } else { Find-CampusRoot }
 $StatePath = [IO.Path]::GetFullPath($StatePath)
+$runLock = $null
+try {
+$runLock = Enter-CampusRunLock -Root $root
+Assert-CampusStatePathAvailable -StatePath $StatePath
+$parsedRunId = [guid]::Empty
+if ([string]::IsNullOrWhiteSpace($RunId)) {
+  $RunId = [guid]::NewGuid().ToString("N")
+} elseif (-not [guid]::TryParse($RunId, [ref]$parsedRunId)) {
+  throw "Invalid verification run identifier."
+} else {
+  $RunId = $parsedRunId.ToString("N")
+}
 $allowedKeys = @(
   "CAMPUS_SMOKE_DB_URL",
   "CAMPUS_SMOKE_DB_USER",
@@ -84,17 +98,7 @@ $seatUrl = "http://127.0.0.1:8092"
 $approvalUrl = "http://127.0.0.1:8093"
 $repairUrl = "http://127.0.0.1:8094"
 
-$started = [ordered]@{
-  isolated = $true
-  reuseBackend = $false
-  root = $root
-  runDir = $runDir
-  tokenFile = $null
-  services = @()
-  gateway = $null
-  mailpit = $null
-  createdFrontendEnv = $false
-}
+$state = $null
 $ownedProcesses = @()
 
 function Start-JavaService([string]$name, [int]$port, [string]$role) {
@@ -113,16 +117,26 @@ function Start-JavaService([string]$name, [int]$port, [string]$role) {
     -SmtpPort 1125 `
     -SmtpAuth $false `
     -SmtpTls $false
-  $arguments = "-jar " + (ConvertTo-WindowsCommandLineArgument (Join-Path $root $jars[$name]))
+  $arguments = "-Dcampus.verify.runId=$RunId -jar " +
+    (ConvertTo-WindowsCommandLineArgument (Join-Path $root $jars[$name]))
   $out = Join-Path $runDir "$name.out.log"
   $err = Join-Path $runDir "$name.err.log"
   $identity = Start-IsolatedDetachedProcess -FileName $javaRuntime.ExecutablePath `
     -Arguments $arguments -WorkingDirectory $root -Environment $environment `
-    -OutputPath $out -ErrorPath $err
+    -OutputPath $out -ErrorPath $err -RunId $RunId -RepoRoot $root
   if (-not (Test-ProcessIdentity -Identity $identity)) {
     throw "$name process identity could not be verified after launch."
   }
   return $identity
+}
+
+function Register-OwnedProcess($identity, [string]$name, [string]$role, [int]$port, [string]$marker) {
+  $record = New-CampusRunProcessRecord -Identity $identity -Name $name -Role $role `
+    -Port $port -CommandLineMarker $marker
+  $state.processes = @($state.processes) + $record
+  Save-CampusRunState -StatePath $StatePath -State $state -ExpectedRepoRoot $root
+  Remove-CampusHandoffIdentityFile -Identity $identity
+  return $record
 }
 
 try {
@@ -148,36 +162,33 @@ try {
     throw "Flyway bootstrap failed; inspect $bootstrapLog"
   }
 
-  Save-State $StatePath $started
+  $state = New-CampusRunState -Root $root -TargetDatabase $target -RunId $RunId
+  Save-CampusRunState -StatePath $StatePath -State $state -ExpectedRepoRoot $root
 
   $seat = Start-JavaService "seat" 8092 "Seat"
   $ownedProcesses += $seat
-  $started.services += [ordered]@{ name = "seat"; pid = $seat.pid; startTime = $seat.startTimeUtc; port = 8092 }
-  Save-State $StatePath $started
+  $null = Register-OwnedProcess $seat "seat" "seat" 8092 "java-jar=seat runId=$RunId"
   if (-not (Wait-SpringHealth "http://127.0.0.1:8092/actuator/health/readiness" 90)) {
     throw "seat did not become ready; inspect the service logs."
   }
 
   $approval = Start-JavaService "approval" 8093 "Approval"
   $ownedProcesses += $approval
-  $started.services += [ordered]@{ name = "approval"; pid = $approval.pid; startTime = $approval.startTimeUtc; port = 8093 }
-  Save-State $StatePath $started
+  $null = Register-OwnedProcess $approval "approval" "approval" 8093 "java-jar=approval runId=$RunId"
   if (-not (Wait-SpringHealth "http://127.0.0.1:8093/actuator/health/readiness" 90)) {
     throw "approval did not become ready; inspect the service logs."
   }
 
   $repair = Start-JavaService "repair" 8094 "Repair"
   $ownedProcesses += $repair
-  $started.services += [ordered]@{ name = "repair"; pid = $repair.pid; startTime = $repair.startTimeUtc; port = 8094 }
-  Save-State $StatePath $started
+  $null = Register-OwnedProcess $repair "repair" "repair" 8094 "java-jar=repair runId=$RunId"
   if (-not (Wait-SpringHealth "http://127.0.0.1:8094/actuator/health/readiness" 90)) {
     throw "repair did not become ready; inspect the service logs."
   }
 
   $platform = Start-JavaService "platform" 8091 "Platform"
   $ownedProcesses += $platform
-  $started.services += [ordered]@{ name = "platform"; pid = $platform.pid; startTime = $platform.startTimeUtc; port = 8091 }
-  Save-State $StatePath $started
+  $null = Register-OwnedProcess $platform "platform" "platform" 8091 "java-jar=platform runId=$RunId"
   if (-not (Wait-SpringHealth "http://127.0.0.1:8091/actuator/health/readiness" 90)) {
     throw "platform did not become ready; inspect the service logs."
   }
@@ -196,14 +207,9 @@ try {
     $mailpit = Start-IsolatedDetachedProcess -FileName $mailpitExe -Arguments $mailpitArguments `
       -WorkingDirectory $root -Environment $mailpitEnvironment `
       -OutputPath (Join-Path $runDir "mailpit.out.log") `
-      -ErrorPath (Join-Path $runDir "mailpit.err.log")
+      -ErrorPath (Join-Path $runDir "mailpit.err.log") -RunId $RunId -RepoRoot $root
     $ownedProcesses += $mailpit
-    $started.mailpit = [ordered]@{
-      pid = $mailpit.pid
-      startTime = $mailpit.startTimeUtc
-      port = 8125
-    }
-    Save-State $StatePath $started
+    $null = Register-OwnedProcess $mailpit "mailpit" "mailpit" 8125 "mailpit runId=$RunId"
     if (-not (Wait-Http "http://127.0.0.1:8125/api/v1/webui" 20)) {
       throw "Mailpit did not become ready."
     }
@@ -215,25 +221,26 @@ try {
   $gateway = Start-IsolatedDetachedProcess -FileName $node -Arguments $gatewayArguments `
     -WorkingDirectory $root -Environment $gatewayEnvironment `
     -OutputPath (Join-Path $runDir "gateway.out.log") `
-    -ErrorPath (Join-Path $runDir "gateway.err.log")
+    -ErrorPath (Join-Path $runDir "gateway.err.log") -RunId $RunId -RepoRoot $root
   $ownedProcesses += $gateway
-  $started.gateway = [ordered]@{
-    pid = $gateway.pid
-    startTime = $gateway.startTimeUtc
-    port = 18171
-  }
-  Save-State $StatePath $started
+  $null = Register-OwnedProcess $gateway "gateway" "gateway" 18171 "gateway.js runId=$RunId"
   if (-not (Wait-SpringHealth "http://127.0.0.1:18171/health" 20)) {
     throw "Verification gateway did not become ready."
   }
 
-  Save-State $StatePath $started
   Write-Output "backend_ready=true state=$StatePath"
 } catch {
   $startupFailure = $_
-  $rollback = Invoke-OwnedStartupRollback -StatePath $StatePath -Identities $ownedProcesses
-  if (-not $rollback.Succeeded) {
-    throw "Backend startup failed and owned process rollback could not be verified."
+  if ($state) {
+    $rollback = Invoke-CampusStartupRollback -StatePath $StatePath -State $state -Identities $ownedProcesses
+    if (-not $rollback.Succeeded) {
+      throw "Backend startup failed and owned process rollback could not be verified."
+    }
   }
   throw $startupFailure
+}
+} finally {
+  if ($runLock) {
+    Exit-CampusRunLock -Lock $runLock
+  }
 }

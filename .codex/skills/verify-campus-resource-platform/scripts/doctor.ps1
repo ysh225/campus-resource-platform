@@ -1,7 +1,3 @@
-param(
-  [switch]$ReuseCurrent
-)
-
 . (Join-Path $PSScriptRoot "common.ps1")
 
 $root = Find-CampusRoot
@@ -28,7 +24,38 @@ $checks = [ordered]@{
   databaseIdentityVerified = $false
   databaseIdentity = $null
   reuseEligible = $false
+  stateSchemaVersion = $null
+  stateRunId = $null
+  stateManifestValid = $null
+  stateProcessesVerified = $null
+  stateTrusted = $null
+  stateProcessCount = $null
+  recoveryRecordExists = $false
+  handoffRecordExists = $false
   required = @("8091", "8092", "8093", "8094", "18171", "frontend5176", "database")
+}
+
+$defaultStatePath = Get-CampusDefaultStatePath -Root $root
+$hasPrimaryState = Test-Path -LiteralPath $defaultStatePath -PathType Leaf
+$checks.recoveryRecordExists = Test-Path -LiteralPath (Get-CampusRecoveryPath -StatePath $defaultStatePath) -PathType Leaf
+$defaultStateDirectory = Split-Path -Parent $defaultStatePath
+$checks.handoffRecordExists = @(
+  Get-ChildItem -LiteralPath $defaultStateDirectory -Filter "handoff-*.json" -File -ErrorAction SilentlyContinue
+).Count -gt 0
+if ($hasPrimaryState -or $checks.recoveryRecordExists -or $checks.handoffRecordExists) {
+  try {
+    $runState = Read-CampusEffectiveRunState -StatePath $defaultStatePath -ExpectedRepoRoot $root
+    $checks.stateSchemaVersion = $runState.schemaVersion
+    $checks.stateRunId = $runState.runId
+    $checks.stateManifestValid = $true
+    $checks.stateProcessCount = @($runState.processes).Count
+    $checks.stateProcessesVerified = Test-CampusRunStateLiveProcesses -State $runState
+    $checks.stateTrusted = $checks.stateManifestValid -and $checks.stateProcessesVerified
+  } catch {
+    $checks.stateManifestValid = $false
+    $checks.stateProcessesVerified = $false
+    $checks.stateTrusted = $false
+  }
 }
 
 $java = $null

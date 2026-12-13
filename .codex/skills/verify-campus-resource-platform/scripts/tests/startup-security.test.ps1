@@ -87,7 +87,7 @@ try {
   $identityIndex = $startText.IndexOf("Test-DatabaseIdentity", [System.StringComparison]::Ordinal)
   $bootstrapIndex = $startText.IndexOf("bootstrapResult", [System.StringComparison]::Ordinal)
   $serviceIndex = $startText.IndexOf("`$seat = Start-JavaService", [System.StringComparison]::Ordinal)
-  $rollbackIndex = $startText.IndexOf("Invoke-OwnedStartupRollback", [System.StringComparison]::Ordinal)
+  $rollbackIndex = $startText.IndexOf("Invoke-CampusStartupRollback", [System.StringComparison]::Ordinal)
   if ($gateIndex -lt 0 -or $javaIndex -le $gateIndex -or $identityIndex -le $javaIndex -or
       $bootstrapIndex -le $identityIndex -or $serviceIndex -le $bootstrapIndex -or
       $rollbackIndex -lt 0) {

@@ -73,7 +73,15 @@ foreach ($field in @(
   "reuseEligible",
   "playwrightVersion",
   "nodeVersion",
-  "required"
+  "required",
+  "stateSchemaVersion",
+  "stateRunId",
+  "stateManifestValid",
+  "stateProcessesVerified",
+  "stateTrusted",
+  "stateProcessCount",
+  "recoveryRecordExists",
+  "handoffRecordExists"
 )) {
   if ($doctorText.IndexOf($field, [System.StringComparison]::Ordinal) -lt 0) {
     throw "B-DOCTOR-FIELDS failed"

@@ -1,5 +1,8 @@
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot "process-ownership.ps1")
+. (Join-Path $PSScriptRoot "run-state.ps1")
+
 function Find-CampusRoot {
   $candidate = (Get-Location).Path
   while ($candidate) {
@@ -685,15 +688,18 @@ function New-ProcessIdentity {
   try {
     $Process.Refresh()
     $startTime = $Process.StartTime.ToUniversalTime().ToString("o")
+    $executablePath = [IO.Path]::GetFullPath([CampusProcessOwnership]::GetProcessImagePath($Process.Handle))
     if ($Process.Id -le 0 -or
         [string]::IsNullOrWhiteSpace($startTime) -or
-        [string]::IsNullOrWhiteSpace($Process.ProcessName)) {
+        [string]::IsNullOrWhiteSpace($Process.ProcessName) -or
+        [string]::IsNullOrWhiteSpace($executablePath)) {
       throw "Invalid process identity."
     }
     return [pscustomobject]@{
       pid = $Process.Id
       startTimeUtc = $startTime
       processName = $Process.ProcessName
+      executablePath = $executablePath
     }
   } catch {
     throw "Unable to capture process identity."
@@ -712,14 +718,33 @@ function Assert-ProcessIdentity {
       -not [int]::TryParse([string]$Identity.pid, [ref]$processId) -or
       $processId -le 0 -or
       [string]::IsNullOrWhiteSpace([string]$Identity.startTimeUtc) -or
-      [string]::IsNullOrWhiteSpace([string]$Identity.processName)) {
+      [string]::IsNullOrWhiteSpace([string]$Identity.processName) -or
+      [string]::IsNullOrWhiteSpace([string]$Identity.executablePath)) {
     throw "Invalid process identity."
   }
   if (-not $AllowAdditionalProperties) {
     $propertyNames = @($Identity.PSObject.Properties.Name | Sort-Object)
-    $expectedNames = @("pid", "processName", "startTimeUtc")
-    $expectedNames = @($expectedNames | Sort-Object)
-    if (($propertyNames -join "`n") -cne ($expectedNames -join "`n")) {
+    $baseNames = @("executablePath", "pid", "processName", "startTimeUtc")
+    $markerNames = @("executablePath", "ownershipMarker", "pid", "processName", "startTimeUtc")
+    $handoffNames = @("executablePath", "handoffPath", "ownershipMarker", "pid", "processName", "startTimeUtc")
+    $baseNames = @($baseNames | Sort-Object)
+    $markerNames = @($markerNames | Sort-Object)
+    $handoffNames = @($handoffNames | Sort-Object)
+    if (($propertyNames -join "`n") -cne ($baseNames -join "`n") -and
+        ($propertyNames -join "`n") -cne ($markerNames -join "`n") -and
+        ($propertyNames -join "`n") -cne ($handoffNames -join "`n")) {
+      throw "Invalid process identity."
+    }
+  }
+  $ownershipMarker = $null
+  if ($Identity.PSObject.Properties["ownershipMarker"]) {
+    $ownershipMarker = [string]$Identity.ownershipMarker
+    if ([string]::IsNullOrWhiteSpace($ownershipMarker) -or
+        -not [regex]::IsMatch(
+          $ownershipMarker,
+          '\Aevent:Local\\CampusVerifyOwned_(?:[0-9a-f]{32}_)?[0-9a-f]{32}\z',
+          [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        )) {
       throw "Invalid process identity."
     }
   }
@@ -732,11 +757,23 @@ function Assert-ProcessIdentity {
   } catch {
     throw "Invalid process identity."
   }
-  return [pscustomobject]@{
+  $verified = [pscustomobject]@{
     pid = $processId
     startTimeUtc = $startTime
     processName = [string]$Identity.processName
+    executablePath = [IO.Path]::GetFullPath([string]$Identity.executablePath)
   }
+  if ($ownershipMarker) {
+    $verified | Add-Member -NotePropertyName ownershipMarker -NotePropertyValue $ownershipMarker
+  }
+  if ($Identity.PSObject.Properties["handoffPath"]) {
+    $handoffPath = [string]$Identity.handoffPath
+    if ([string]::IsNullOrWhiteSpace($handoffPath)) {
+      throw "Invalid process identity."
+    }
+    $verified | Add-Member -NotePropertyName handoffPath -NotePropertyValue ([IO.Path]::GetFullPath($handoffPath))
+  }
+  return $verified
 }
 
 function Test-ProcessIdentity {
@@ -752,8 +789,16 @@ function Test-ProcessIdentity {
       return $false
     }
     $actual = New-ProcessIdentity -Process $process
+    if ($expected.PSObject.Properties["ownershipMarker"] -and
+        -not [CampusProcessOwnership]::ProcessHoldsOwnershipMarker(
+          $process.Handle,
+          [string]$expected.ownershipMarker
+        )) {
+      return $false
+    }
     return $actual.startTimeUtc -ceq $expected.startTimeUtc -and
-      $actual.processName -ieq $expected.processName
+      $actual.processName -ieq $expected.processName -and
+      $actual.executablePath -ieq $expected.executablePath
   } catch {
     return $false
   } finally {
@@ -776,10 +821,25 @@ function Stop-VerifiedProcessIdentity {
   try {
     $actual = New-ProcessIdentity -Process $process
     if ($actual.startTimeUtc -cne $expected.startTimeUtc -or
-        $actual.processName -ine $expected.processName) {
+        $actual.processName -ine $expected.processName -or
+        $actual.executablePath -ine $expected.executablePath) {
       throw "Refusing to stop a process whose identity no longer matches."
     }
-    $process.Kill()
+    if ($expected.PSObject.Properties["ownershipMarker"] -and
+        -not [CampusProcessOwnership]::ProcessHoldsOwnershipMarker(
+          $process.Handle,
+          [string]$expected.ownershipMarker
+        )) {
+      throw "Refusing to stop a process whose ownership marker could not be verified."
+    }
+    try {
+      $process.Kill()
+    } catch {
+      $process.Refresh()
+      if (-not $process.HasExited) {
+        throw
+      }
+    }
     if (-not $process.WaitForExit(5000)) {
       throw "Owned process did not exit after termination."
     }
@@ -807,44 +867,6 @@ function Stop-VerifiedProcessIdentities {
   }
   if ($failures.Count -gt 0) {
     throw "Owned process rollback could not be verified for every process."
-  }
-}
-
-function Invoke-OwnedStartupRollback {
-  param(
-    [Parameter(Mandatory = $true)]
-    [string]$StatePath,
-    [object[]]$Identities = @(),
-    [scriptblock]$StopExecutor
-  )
-  $stopped = @()
-  $remaining = @()
-  $rollbackFailed = $false
-  for ($index = $Identities.Count - 1; $index -ge 0; $index--) {
-    $identity = $Identities[$index]
-    try {
-      if ($StopExecutor) {
-        $stopped += & $StopExecutor $identity
-      } else {
-        $stopped += Stop-VerifiedProcessIdentity -Identity $identity
-      }
-    } catch {
-      $rollbackFailed = $true
-      $remaining += $identity
-    }
-  }
-  $stateRemoved = $false
-  if (-not $rollbackFailed) {
-    if (Test-Path -LiteralPath $StatePath -PathType Leaf) {
-      Remove-Item -LiteralPath $StatePath -Force -ErrorAction SilentlyContinue
-    }
-    $stateRemoved = -not (Test-Path -LiteralPath $StatePath -PathType Leaf)
-  }
-  return [pscustomobject]@{
-    Succeeded = (-not $rollbackFailed)
-    StateRemoved = $stateRemoved
-    Stopped = $stopped
-    RemainingIdentities = $remaining
   }
 }
 
@@ -880,54 +902,6 @@ function Resolve-ViteLaunchPrerequisites {
   }
 }
 
-function Get-LaunchStateIdentities {
-  param(
-    [Parameter(Mandatory = $true)]
-    $State,
-    [string]$MailpitProcessName = "mailpit"
-  )
-  $identities = @()
-  if ($null -eq $State) {
-    return $identities
-  }
-  if ($State.PSObject.Properties["services"] -and $State.services) {
-    foreach ($service in @($State.services)) {
-      if ($service -and $service.pid -and $service.startTime) {
-        $identities += Assert-ProcessIdentity -Identity ([pscustomobject]@{
-          pid = $service.pid
-          startTimeUtc = $service.startTime
-          processName = "java"
-        })
-      }
-    }
-  }
-  if ($State.PSObject.Properties["mailpit"] -and $State.mailpit -and
-      $State.mailpit.pid -and $State.mailpit.startTime) {
-    $identities += Assert-ProcessIdentity -Identity ([pscustomobject]@{
-      pid = $State.mailpit.pid
-      startTimeUtc = $State.mailpit.startTime
-      processName = $MailpitProcessName
-    })
-  }
-  if ($State.PSObject.Properties["gateway"] -and $State.gateway -and
-      $State.gateway.pid -and $State.gateway.startTime) {
-    $identities += Assert-ProcessIdentity -Identity ([pscustomobject]@{
-      pid = $State.gateway.pid
-      startTimeUtc = $State.gateway.startTime
-      processName = "node"
-    })
-  }
-  if ($State.PSObject.Properties["vite"] -and $State.vite -and
-      $State.vite.pid -and $State.vite.startTime) {
-    $identities += Assert-ProcessIdentity -Identity ([pscustomobject]@{
-      pid = $State.vite.pid
-      startTimeUtc = $State.vite.startTime
-      processName = "node"
-    })
-  }
-  return $identities
-}
-
 function Write-ProcessIdentityFile {
   param(
     [Parameter(Mandatory = $true)]
@@ -939,6 +913,9 @@ function Write-ProcessIdentityFile {
   $directory = Split-Path -Parent $Path
   if ([string]::IsNullOrWhiteSpace($directory)) {
     throw "Invalid process identity path."
+  }
+  if (Test-Path -LiteralPath $Path -PathType Container) {
+    throw "Process identity path must be a file."
   }
   New-Item -ItemType Directory -Force -Path $directory | Out-Null
   $temporaryPath = Join-Path $directory ("." + [guid]::NewGuid().ToString("N") + ".identity.tmp")
@@ -993,12 +970,23 @@ function Start-IsolatedDetachedProcess {
     [string]$ErrorPath,
     [string]$LauncherPath = (Join-Path $PSScriptRoot "start-isolated-child.ps1"),
     [string]$IdentityPath = "",
+    [string]$RunId = "",
+    [string]$RepoRoot = "",
     [int]$LauncherTimeoutSeconds = 30,
+    [int]$LauncherPreIdentityDelayMilliseconds = 0,
     [int]$LauncherPostStartDelayMilliseconds = 0
   )
 
   if (-not (Test-Path -LiteralPath $LauncherPath -PathType Leaf)) {
     throw "Missing isolated process launcher."
+  }
+  $normalizedRunId = ""
+  if (-not [string]::IsNullOrWhiteSpace($RunId)) {
+    $parsedRunId = [guid]::Empty
+    if (-not [guid]::TryParse($RunId, [ref]$parsedRunId)) {
+      throw "Invalid verification run identifier."
+    }
+    $normalizedRunId = $parsedRunId.ToString("N")
   }
   $outputDirectory = Split-Path -Parent $OutputPath
   $errorDirectory = Split-Path -Parent $ErrorPath
@@ -1029,6 +1017,13 @@ function Start-IsolatedDetachedProcess {
   $wrapperEnvironment["CAMPUS_CHILD_OUT"] = $OutputPath
   $wrapperEnvironment["CAMPUS_CHILD_ERR"] = $ErrorPath
   $wrapperEnvironment["CAMPUS_CHILD_IDENTITY"] = $identityPath
+  if (-not [string]::IsNullOrWhiteSpace($normalizedRunId)) {
+    $wrapperEnvironment["CAMPUS_CHILD_RUN_ID"] = $normalizedRunId
+  }
+  if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
+    $wrapperEnvironment["CAMPUS_CHILD_REPO_ROOT"] = Get-NormalizedCampusRoot -Root $RepoRoot
+  }
+  $wrapperEnvironment["CAMPUS_CHILD_PRE_IDENTITY_DELAY_MS"] = [string]$LauncherPreIdentityDelayMilliseconds
   $wrapperEnvironment["CAMPUS_CHILD_POST_START_DELAY_MS"] = [string]$LauncherPostStartDelayMilliseconds
 
   $powershell = Join-Path $PSHOME "powershell.exe"
@@ -1075,12 +1070,21 @@ function Start-IsolatedDetachedProcess {
   $identity = $null
   try {
     $identity = Read-ProcessIdentityFile -Path $identityPath
+    if (-not [string]::IsNullOrWhiteSpace($normalizedRunId)) {
+      $expectedPrefix = "event:Local\CampusVerifyOwned_${normalizedRunId}_"
+      if (-not $identity.PSObject.Properties["ownershipMarker"] -or
+          -not ([string]$identity.ownershipMarker).StartsWith($expectedPrefix, [StringComparison]::Ordinal)) {
+        throw "Isolated child launcher returned an ownership marker bound to another run."
+      }
+    }
     $reportedIdentityText = ([string]$result.StdOut).Trim()
     if (-not [string]::IsNullOrWhiteSpace($reportedIdentityText)) {
       $reportedIdentity = Assert-ProcessIdentity -Identity ($reportedIdentityText | ConvertFrom-Json)
       if ($reportedIdentity.pid -ne $identity.pid -or
           $reportedIdentity.startTimeUtc -cne $identity.startTimeUtc -or
-          $reportedIdentity.processName -ine $identity.processName) {
+          $reportedIdentity.processName -ine $identity.processName -or
+          $reportedIdentity.executablePath -ine $identity.executablePath -or
+          [string]$reportedIdentity.ownershipMarker -cne [string]$identity.ownershipMarker) {
         throw "Isolated child launcher returned inconsistent identity."
       }
     }
@@ -1104,6 +1108,25 @@ function Start-IsolatedDetachedProcess {
       Remove-Item -LiteralPath $identityPath -Force -ErrorAction SilentlyContinue
     }
     throw "Isolated child exited before identity verification."
+  }
+  $handoffPath = $null
+  if (-not [string]::IsNullOrWhiteSpace($normalizedRunId) -and
+      -not [string]::IsNullOrWhiteSpace($RepoRoot)) {
+    try {
+      $handoffPath = Join-Path $outputDirectory ("handoff-$normalizedRunId-$($identity.pid).json")
+      $handoffRecord = Read-CampusHandoffFile -Path $handoffPath -ExpectedRepoRoot $RepoRoot
+      if ($handoffRecord.RunId -cne $normalizedRunId -or
+          $handoffRecord.Identity.pid -ne $identity.pid -or
+          $handoffRecord.Identity.startTimeUtc -cne $identity.startTimeUtc -or
+          $handoffRecord.Identity.executablePath -ine $identity.executablePath -or
+          [string]$handoffRecord.Identity.ownershipMarker -cne [string]$identity.ownershipMarker) {
+        throw "Isolated child handoff record does not match the launched identity."
+      }
+      $identity | Add-Member -NotePropertyName handoffPath -NotePropertyValue $handoffPath -Force
+    } catch {
+      try { Stop-VerifiedProcessIdentity -Identity $identity | Out-Null } catch { }
+      throw "Unable to persist isolated process handoff record."
+    }
   }
   if ($autoIdentity -and (Test-Path -LiteralPath $identityPath -PathType Leaf)) {
     Remove-Item -LiteralPath $identityPath -Force -ErrorAction SilentlyContinue
@@ -1154,16 +1177,4 @@ function Wait-SpringHealth([string]$url, [int]$seconds = 60) {
 
 function Get-ProcessStartTime($process) {
   try { return $process.StartTime.ToUniversalTime().ToString("o") } catch { return $null }
-}
-
-function Get-State([string]$path) {
-  if (Test-Path $path) {
-    return Get-Content -Raw -Encoding utf8 $path | ConvertFrom-Json
-  }
-  return $null
-}
-
-function Save-State([string]$path, $state) {
-  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
-  $state | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 $path
 }
