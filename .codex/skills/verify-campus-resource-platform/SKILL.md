@@ -225,6 +225,7 @@ Finalize the fixture before cleanup so this run's accounts, grants, building, ro
 - `scripts/fixture-business-inventory.ps1` discovers and records exact run-owned business IDs.
 - `scripts/fixture-business-recover.ps1` verifies a stopped run's business inventory without changing data.
 - `scripts/fixture-business-finalize.ps1` performs explicitly authorized transactional business cleanup and Fixture cleanup.
+- `scripts/fault-seat.ps1` performs Windows-only, run-owned seat stop/start and read-only repair inspection for opt-in fault E2E.
 - `scripts/prepare-room.py` is a legacy helper and must not be used as a fixture entry point.
 
 The helpers deliberately use `JAVA_HOME`, `CAMPUS_PSQL`, `npm.cmd`, `node`, `python`, `psql`, `playwright-cli.cmd`, `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, and `CAMPUS_MAILPIT_EXE` from the environment or the repository's ignored `.env.local`. They do not contain a personal checkout path or fixed process IDs.

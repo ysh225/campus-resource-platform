@@ -357,6 +357,35 @@ describe('RepairDesk pending polling', () => {
     expect(w.text()).not.toContain('操作已完成')
   })
 
+  it('does not treat cleared ACCEPT pendingAction as CLOSED when status stays AWAITING_ACCEPTANCE', async () => {
+    requestMock
+      .mockResolvedValueOnce([
+        repair({
+          pendingAction: 'ACCEPT',
+          status: 'AWAITING_ACCEPTANCE',
+          canStart: false,
+          canAccept: false,
+        }),
+      ])
+      .mockResolvedValue([
+        repair({
+          pendingAction: null,
+          status: 'AWAITING_ACCEPTANCE',
+          canStart: false,
+          canAccept: true,
+        }),
+      ])
+
+    const w = mountDesk()
+    await settle()
+    await advance(3_000)
+
+    expect(card(w).props('ticket').status).toBe('AWAITING_ACCEPTANCE')
+    expect(card(w).attributes('data-status')).toBe('AWAITING_ACCEPTANCE')
+    expect(card(w).props('syncNotice')).toContain('暂时无法确认操作结果')
+    expect(w.text()).not.toContain('操作已完成')
+  })
+
   it.each([401, 403])('T-13 stops polling after a %s authorization failure', async status => {
     requestMock
       .mockResolvedValueOnce([repair({ pendingAction: 'START' })])

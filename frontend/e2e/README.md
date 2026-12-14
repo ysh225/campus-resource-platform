@@ -7,6 +7,8 @@ This directory contains the project-local Playwright Test setup and formal authe
 - `e2e/specs/auth.spec.ts`: formal Chromium authentication, session persistence, BrowserContext isolation, role visibility, and CSRF/Cookie contract tests (`AUTH-01` through `AUTH-07`).
 - `e2e/specs/repair.spec.ts`: M3 core repair creation, BX references, full lifecycle, persistence, return/rework, technician reassignment, and multi-role permission isolation (`M3-E2E-01` through `M3-E2E-05`, `M3-E2E-08`).
 - `e2e/specs/repair-integration.spec.ts`: same-room dual repair tickets with independent M1 blocks and M1/M2 cross-module integration (`M3-E2E-06`, `M3-E2E-07`).
+- `e2e/specs/repair-recovery.spec.ts`: opt-in M1 (`seat-service`) outage, pending feedback, duplicate-submit guard, automatic polling recovery without manual refresh, and post-recovery consistency (`WP-02b`, excluded from default `npm run test:e2e` / CI unless `CAMPUS_ENABLE_FAULT_E2E=true`).
+- `e2e/fault.ts`: safe wrapper invoking `.codex/skills/verify-campus-resource-platform/scripts/fault-seat.ps1` with explicit run-ownership and opt-in guards (`CAMPUS_ENABLE_FAULT_E2E=true`, `CAMPUS_FAULT_INJECTION=true`, `CAMPUS_ALLOW_DB_WRITES=true`, `CAMPUS_FAULT_STATE_PATH`).
 - `e2e/auth.ts`, `e2e/repair-helpers.ts`: sanitized login/logout and M3 UI helpers (entering passwords via `locator.evaluate` so Playwright HTML reports never record plaintext passwords in step titles) and console/network diagnostics.
 - `e2e/fixture.ts`, `e2e/business.ts`: strict loader for the Verification Skill's `READY` fixture manifest and safe business-observation recorder.
 
@@ -127,6 +129,37 @@ Business deletion is a separate operation with two explicit switches:
 ```
 
 The finalizer requires all services to be stopped. It deletes exact inventoried business IDs and the Fixture in one transaction, then preserves append-only audit rows. If inventory changed, foreign references exist, commands could still run because services are active, or the manifest is damaged, it fails closed and keeps recovery evidence.
+
+## Windows fault recovery
+
+Fault recovery is excluded from default discovery and Linux CI. It is supported only on the Windows verification host with a live isolated stack and Fixture:
+
+```powershell
+$state = & ".\.codex\skills\verify-campus-resource-platform\scripts\find-state.ps1"
+$runId = (Get-Content "$state.fixture.json" -Raw | ConvertFrom-Json).runId
+
+$env:CAMPUS_ENABLE_FAULT_E2E = 'true'
+$env:CAMPUS_FAULT_INJECTION = 'true'
+$env:CAMPUS_ALLOW_DB_WRITES = 'true'
+$env:CAMPUS_FAULT_STATE_PATH = $state
+$env:CAMPUS_FAULT_EXPECTED_RUN_ID = $runId
+$env:CAMPUS_FIXTURE_MANIFEST = "$state.fixture.json"
+$env:CAMPUS_DEMO_PASSWORD = (Get-Content ".env.local" |
+  Where-Object { $_ -match '^CAMPUS_DEMO_PASSWORD=' } |
+  ForEach-Object { ($_ -split '=', 2)[1] })
+
+Push-Location frontend
+try {
+  npm.cmd run test:e2e -- e2e/specs/repair-recovery.spec.ts `
+    --reporter=line --workers=1 --retries=0
+} finally {
+  Pop-Location
+}
+```
+
+The spec stops and restarts only the owned `seat` process from the active state. `fault-seat.ps1` requires the expected runId, verifies process and Fixture ownership, and limits read-only business inspection to the run-owned room/accounts. `Start` additionally requires `-AllowDatabaseWrites`, which the wrapper passes only when `CAMPUS_ALLOW_DB_WRITES=true`.
+
+After the fault test, clear all `CAMPUS_*FAULT*` and `CAMPUS_ALLOW_DB_WRITES` variables, run business inventory, Finalize, and Cleanup using the normal commands above. If a restart fails, preserve `state.json` and use `cleanup.ps1`; do not kill by PID or port.
 
 ## Linux GitHub Actions
 

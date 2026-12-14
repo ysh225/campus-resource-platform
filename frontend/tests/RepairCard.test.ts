@@ -5,7 +5,7 @@ import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RepairCard from '../src/components/RepairCard.vue'
 import type { RepairTicket } from '../src/components/repair'
-import { post } from '../src/api'
+import { ApiError, post } from '../src/api'
 
 vi.mock('../src/api', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/api')>()
@@ -122,6 +122,27 @@ describe('RepairCard operation feedback', () => {
       rating: 5,
     }))
     await flushPromises()
+  })
+
+  it('emits reload with backend pending message on 503 start without reporting success', async () => {
+    postMock.mockRejectedValueOnce(
+      new ApiError(503, '操作已登记，正在同步座位状态；系统会自动重试，请稍后刷新。'),
+    )
+    wrapper = mount(RepairCard, {
+      props: { ticket: repair() },
+      attachTo: document.body,
+    })
+
+    await wrapper.findAll('button').find(button => button.text() === '开始维修')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '确认开工')!.trigger('click')
+    await flushPromises()
+
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('reload')).toEqual([
+      ['操作已登记，正在同步座位状态；系统会自动重试，请稍后刷新。'],
+    ])
+    expect(wrapper.emitted('updated')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('操作已完成')
   })
 })
 

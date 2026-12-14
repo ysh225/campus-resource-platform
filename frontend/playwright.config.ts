@@ -27,6 +27,10 @@ function resolveBaseURL() {
 
 export default defineConfig({
   testDir: './e2e/specs',
+  testIgnore:
+    process.env.CAMPUS_ENABLE_FAULT_E2E === 'true'
+      ? []
+      : ['**/repair-recovery.spec.ts'],
   fullyParallel: false,
   workers: 1,
   forbidOnly: Boolean(process.env.CI),
