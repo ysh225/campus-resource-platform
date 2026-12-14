@@ -53,4 +53,9 @@ public class SeatClient implements RoomDirectory, SeatAllocations {
         http.put().uri(REPAIRS + "/release", roomId, ticket).body(new RepairRelease(actor))
                 .retrieve().toBodilessEntity();
     }
+
+    @Override public RepairReceipt repairReceipt(String roomId, UUID ticket) {
+        return http.get().uri(REPAIRS + "/receipt", roomId, ticket)
+                .retrieve().body(RepairReceipt.class);
+    }
 }

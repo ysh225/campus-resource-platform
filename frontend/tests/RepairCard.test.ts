@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RepairCard from '../src/components/RepairCard.vue'
-import type { RepairTicket } from '../src/components/repair'
+import type { RepairCommand, RepairTicket } from '../src/components/repair'
 import { ApiError, post } from '../src/api'
 
 vi.mock('../src/api', async importOriginal => {
@@ -40,6 +40,20 @@ function repair(overrides: Partial<RepairTicket> = {}): RepairTicket {
     canStart: true,
     canComplete: false,
     canAccept: false,
+    ...overrides,
+  }
+}
+
+function repairCommand(overrides: Partial<RepairCommand> = {}): RepairCommand {
+  return {
+    operation: 'START',
+    status: 'PENDING',
+    errorCode: null,
+    lastAttemptAt: '2026-12-12T00:00:10Z',
+    nextRetryAt: null,
+    retryable: true,
+    needsReview: false,
+    canRetry: false,
     ...overrides,
   }
 }
@@ -218,5 +232,158 @@ describe('RepairCard BX reference', () => {
 
     expect(wrapper.get('.ticket-reference').text()).toContain('BX 单号')
     expect(wrapper.get('.ticket-reference').text()).toContain('待补充')
+  })
+})
+
+describe('RepairCard command lifecycle', () => {
+  it('distinguishes automatic retry and an unconfirmed result', () => {
+    wrapper = mount(RepairCard, {
+      props: {
+        ticket: repair({
+          pendingAction: 'START',
+          canStart: false,
+          command: repairCommand({
+            status: 'RETRYABLE',
+            errorCode: 'DEPENDENCY_HTTP_503',
+            nextRetryAt: '2026-12-12T00:00:20Z',
+          }),
+        }),
+      },
+    })
+
+    expect(wrapper.text()).toContain('暂时故障')
+    expect(wrapper.text()).toContain('系统将自动重试')
+    expect(wrapper.text()).toContain('下次核验时间')
+
+    wrapper.setProps({
+      ticket: repair({
+        pendingAction: 'START',
+        canStart: false,
+        command: repairCommand({ status: 'UNCERTAIN' }),
+      }),
+    })
+    return wrapper.vm.$nextTick().then(() => {
+      expect(wrapper!.text()).toContain('结果未确认')
+      expect(wrapper!.text()).toContain('业务操作仍保持限制')
+    })
+  })
+
+  it('shows explicit rejection without reporting success', () => {
+    wrapper = mount(RepairCard, {
+      props: {
+        ticket: repair({
+          pendingAction: null,
+          status: 'ASSIGNED',
+          canStart: true,
+          command: repairCommand({
+            status: 'REJECTED',
+            errorCode: 'M1_STATE_CONFLICT',
+            nextRetryAt: '2026-12-12T00:00:20Z',
+            retryable: false,
+          }),
+        }),
+      },
+    })
+
+    expect(wrapper.text()).toContain('操作被拒绝')
+    expect(wrapper.text()).toContain('本次操作未成功')
+    expect(wrapper.text()).not.toContain('操作已确认')
+    expect(wrapper.text()).not.toContain('下次核验时间')
+  })
+
+  it('offers a safe recheck for NEEDS_REVIEW and reloads without claiming success', async () => {
+    postMock.mockResolvedValueOnce(repairCommand({
+      status: 'PENDING',
+      needsReview: false,
+      canRetry: false,
+    }))
+    wrapper = mount(RepairCard, {
+      props: {
+        ticket: repair({
+          pendingAction: 'START',
+          canStart: false,
+          command: repairCommand({
+            status: 'NEEDS_REVIEW',
+            errorCode: 'RETRY_EXHAUSTED',
+            retryable: false,
+            needsReview: true,
+            canRetry: true,
+          }),
+        }),
+      },
+    })
+
+    expect(wrapper.text()).toContain('自动重试已暂停')
+    await wrapper.findAll('button').find(button => button.text() === '重新核验操作')!.trigger('click')
+    await flushPromises()
+
+    expect(postMock).toHaveBeenCalledWith('/repairs/ticket-1/commands/START/review', {})
+    expect(wrapper.emitted('reload')?.[0]?.[0]).toContain('服务端确认真实业务状态前')
+    expect(wrapper.text()).not.toContain('操作已确认')
+  })
+
+  it('does not expose a fake recheck button or next retry time for an unauthorized viewer', () => {
+    wrapper = mount(RepairCard, {
+      props: {
+        ticket: repair({
+          pendingAction: 'START',
+          canStart: false,
+          command: repairCommand({
+            status: 'NEEDS_REVIEW',
+            nextRetryAt: '2026-12-12T00:00:20Z',
+            retryable: false,
+            needsReview: true,
+            canRetry: false,
+          }),
+        }),
+      },
+    })
+
+    expect(wrapper.text()).toContain('需要重新核验')
+    expect(wrapper.findAll('button').some(button => button.text() === '重新核验操作')).toBe(false)
+    expect(wrapper.text()).not.toContain('下次核验时间')
+  })
+
+  it('shows an independent NOTIFY review for a dispatcher without hiding core actions', async () => {
+    postMock.mockResolvedValueOnce(repairCommand({
+      operation: 'NOTIFY',
+      status: 'PENDING',
+      retryable: true,
+      canRetry: false,
+    }))
+    wrapper = mount(RepairCard, {
+      props: {
+        ticket: repair({
+          status: 'IN_PROGRESS',
+          canStart: false,
+          canComplete: true,
+          canAccept: false,
+          command: repairCommand({
+            operation: 'START',
+            status: 'SUCCEEDED',
+            retryable: false,
+            canRetry: false,
+          }),
+          notificationCommand: repairCommand({
+            operation: 'NOTIFY',
+            status: 'NEEDS_REVIEW',
+            errorCode: 'M2_APPLICATION_MISSING',
+            nextRetryAt: '2026-12-12T00:00:20Z',
+            retryable: false,
+            needsReview: true,
+            canRetry: true,
+          }),
+        }),
+      },
+    })
+
+    expect(wrapper.text()).toContain('通知自动重试已暂停')
+    expect(wrapper.text()).not.toContain('下次核验时间')
+    expect(wrapper.findAll('button').some(button => button.text() === '登记完工')).toBe(true)
+    await wrapper.findAll('button').find(button => button.text() === '重新核验通知')!.trigger('click')
+    await flushPromises()
+
+    expect(postMock).toHaveBeenCalledWith('/repairs/ticket-1/commands/NOTIFY/review', {})
+    expect(wrapper.emitted('reload')?.[0]?.[0]).toContain('服务端确认真实业务状态前')
   })
 })

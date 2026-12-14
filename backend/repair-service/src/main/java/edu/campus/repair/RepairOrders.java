@@ -37,7 +37,8 @@ public class RepairOrders {
                 String reporter, String technician,
                 String description, State status, Instant reportedAt, Instant deadline, Integer rating,
                 String evaluation, List<RepairHistory.Step> steps, boolean canAssign, boolean canStart,
-                boolean canComplete, boolean canAccept, String pendingAction) {}
+                boolean canComplete, boolean canAccept, String pendingAction,
+                RepairCommands.CommandView command, RepairCommands.CommandView notificationCommand) {}
     record Choice(String id, String name, String building, Integer floor, String roomNumber) {}
     private record Locked(RoomInfo room, Ticket ticket) {}
 
@@ -153,15 +154,22 @@ public class RepairOrders {
         Locked current = transactions.execute(status -> {
             Locked locked = visibleTo(user,id);
             requireTechnician(user,locked);
-            if (!commands.requested(key,user,null,null)) {
+            var command = commands.requested(key,user,null,null);
+            if (command == null) {
                 requireIdle(id);
                 requireState(locked.ticket,State.ASSIGNED,"请从已派单的工单开始维修");
                 markOverdue(locked.ticket,locked.room,clock.instant());
                 commands.enqueue(key,user,null,null);
+            } else if (command.status() == RepairCommandStatus.NEEDS_REVIEW) {
+                throw new RepairCommandFailure(commands.commandView(key));
+            } else if (command.status() == RepairCommandStatus.REJECTED) {
+                requireState(locked.ticket,State.ASSIGNED,"请从已派单的工单开始维修");
+                commands.requeue(key);
+                history.record(id,"COMMAND_RETRIED",user,clock.instant(),key.operation().name());
             }
             return locked;
         });
-        synchronize(key);
+        synchronize(key, user);
         return refreshed(user,current);
     }
 
@@ -201,25 +209,109 @@ public class RepairOrders {
             if (!user.equals(locked.ticket.reporter)) throw forbidden("仅报修人可以验收该工单");
             if (rating == null || rating < 1 || rating > 5) throw bad("请填写 1 至 5 分的验收评分");
             String evaluation = text(note,false,"评价说明最多 500 字");
-            if (!commands.requested(key,user,rating,evaluation)) {
+            var command = commands.requested(key,user,rating,evaluation);
+            if (command == null) {
                 requireIdle(id);
                 requireAcceptance(user,locked.ticket);
                 commands.enqueue(key,user,rating,evaluation);
+            } else if (command.status() == RepairCommandStatus.NEEDS_REVIEW) {
+                throw new RepairCommandFailure(commands.commandView(key));
+            } else if (command.status() == RepairCommandStatus.REJECTED) {
+                requireAcceptance(user,locked.ticket);
+                commands.requeue(key);
+                history.record(id,"COMMAND_RETRIED",user,clock.instant(),key.operation().name());
             }
             return locked;
         });
-        synchronize(key);
+        synchronize(key, user);
         return refreshed(user,current);
     }
 
-    private void synchronize(Key key) {
+    private void synchronize(Key key, String user) {
         try {
-            commands.deliverSeat(key);
-        } catch (ResponseStatusException remote) {
-            commands.defer(key,remote);
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "操作已登记，正在同步座位状态；系统会自动重试，请稍后刷新。");
+            if (key.operation() == Operation.NOTIFY) commands.deliverNotice(key);
+            else commands.deliverSeat(key);
+        } catch (RuntimeException remote) {
+            var command = commands.recordFailure(remote);
+            if (command != null && command.status() == RepairCommandStatus.SUCCEEDED) {
+                return;
+            }
+            if (command != null) throw new RepairCommandFailure(command);
+            throw remote;
         }
+    }
+
+    public RepairCommands.CommandView review(String user, UUID id, Operation operation) {
+        if (operation == null) throw bad("请选择需要重新核验的操作");
+        Key key = new Key(id,operation);
+        transactions.executeWithoutResult(status -> {
+            Locked current = visibleTo(user,id);
+            authorizeReview(user,current,operation);
+            if (!commands.review(key)) throw conflict("该操作不处于需要重新核验的状态");
+            history.record(id,"COMMAND_REVIEWED",user,clock.instant(),operation.name());
+        });
+        try {
+            if (operation == Operation.NOTIFY) commands.deliverNotice(key);
+            else commands.deliverSeat(key);
+        } catch (RuntimeException remote) {
+            commands.recordFailure(remote);
+        }
+        var command = commandViewForUser(user, id, operation);
+        if (command == null) throw missing();
+        return command;
+    }
+
+    private void authorizeReview(String user, Locked current, Operation operation) {
+        var rights = access.snapshot(user);
+        if (!hasReviewAuthority(user, current.ticket, current.room, rights, operation)) {
+            switch (operation) {
+                case START -> requireTechnician(user, current);
+                case ACCEPT -> throw forbidden("仅报修人可以重新核验验收结果");
+                case NOTIFY -> access.require(user, "REPAIR_DISPATCH",
+                        current.room.id(), current.room.department());
+            }
+        }
+        if (!validReviewState(current.ticket, operation)) {
+            switch (operation) {
+                case START -> throw conflict("当前工单状态不允许重新核验开工结果");
+                case ACCEPT -> throw conflict("当前工单不在待验收状态");
+                case NOTIFY -> { }
+            }
+        }
+    }
+
+    private boolean canReview(
+            String user, Ticket ticket, RoomInfo room, AccessRules.Snapshot rights, Operation operation) {
+        return hasReviewAuthority(user, ticket, room, rights, operation)
+                && validReviewState(ticket, operation);
+    }
+
+    private boolean hasReviewAuthority(
+            String user, Ticket ticket, RoomInfo room, AccessRules.Snapshot rights, Operation operation) {
+        return switch (operation) {
+            case START -> user.equals(ticket.technician())
+                    && rights.allows("REPAIR_WORK", room.id(), room.department());
+            case ACCEPT -> user.equals(ticket.reporter());
+            case NOTIFY -> rights.allows("REPAIR_DISPATCH", room.id(), room.department());
+        };
+    }
+
+    private static boolean validReviewState(Ticket ticket, Operation operation) {
+        return switch (operation) {
+            case START -> ticket.status() == State.ASSIGNED || ticket.status() == State.IN_PROGRESS;
+            case ACCEPT -> ticket.status() == State.AWAITING_ACCEPTANCE;
+            case NOTIFY -> true;
+        };
+    }
+
+    private RepairCommands.CommandView commandViewForUser(String user, UUID id, Operation operation) {
+        Ticket ticket = read(id, false);
+        RoomInfo room = roomFor(ticket);
+        var rights = access.snapshot(user);
+        RepairCommands.CommandView command = commands.commandView(new Key(id, operation));
+        if (command == null) return null;
+        return command.withCanRetry(command.needsReview()
+                && canReview(user, ticket, room, rights, operation));
     }
 
     private void requireTechnician(String user, Locked current) {
@@ -290,11 +382,25 @@ public class RepairOrders {
         boolean dispatch = rights.allows("REPAIR_DISPATCH", room.id(), room.department());
         boolean worker = user.equals(t.technician) && rights.allows("REPAIR_WORK", room.id(), room.department());
         String pending = commands.pending(t.id);
+        RepairCommands.CommandView command = commands.commandView(t.id);
+        if (command != null) {
+            command = command.withCanRetry(command.needsReview()
+                    && canReview(user, t, room, rights, command.operation()));
+        }
+        RepairCommands.CommandView notification = null;
+        if (dispatch) {
+            notification = commands.commandView(new Key(t.id, Operation.NOTIFY));
+            if (notification != null) {
+                notification = notification.withCanRetry(notification.needsReview()
+                        && canReview(user, t, room, rights, Operation.NOTIFY));
+            }
+        }
         return new View(t.id, t.reference, t.roomId, t.roomName, room.building(), room.floor(), room.roomNumber(),
                 t.reporter, t.technician, t.description, t.status, t.reportedAt,
                 t.deadline, t.rating, t.evaluation, history.steps(t.id), pending == null && dispatch && assignable(t.status),
                 pending == null && worker && t.status == State.ASSIGNED, pending == null && worker && t.status == State.IN_PROGRESS,
-                pending == null && user.equals(t.reporter) && t.status == State.AWAITING_ACCEPTANCE,pending);
+                pending == null && user.equals(t.reporter) && t.status == State.AWAITING_ACCEPTANCE,pending,
+                command, notification);
     }
 
     private Ticket read(UUID id, boolean lock) {

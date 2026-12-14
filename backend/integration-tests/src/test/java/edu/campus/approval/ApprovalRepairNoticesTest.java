@@ -1,7 +1,9 @@
 package edu.campus.approval;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import edu.campus.transport.InternalApiFailure;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.util.List;
@@ -11,7 +13,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -20,6 +25,7 @@ class ApprovalRepairNoticesTest {
     @Autowired ApprovalRepairNotices notices;
     @Autowired JdbcTemplate db;
     @Autowired Clock clock;
+    @Autowired PlatformTransactionManager transactions;
 
     @Test
     void openingSnapshotNotifiesItsApplicantAndScopedManagersEvenOnDelayedReplay() {
@@ -55,6 +61,31 @@ class ApprovalRepairNoticesTest {
                 Integer.class, prefix + ended, prefix + pending, prefix + laterApproval)).isZero();
         assertThat(db.queryForObject("SELECT status FROM room_application WHERE id=?", String.class, active))
                 .isEqualTo("APPROVED");
+    }
+
+    @Test
+    void missingApplicationFailsAtomicallyWithAStableCode() {
+        String room = "notice-missing-room";
+        db.update("INSERT INTO seat_room(id,name,department,open_hour,close_hour) VALUES (?,?,'CS',8,22)", room, room);
+        db.update("""
+                INSERT INTO identity_account(username,display_name,department,role,password_hash) VALUES
+                ('notice-applicant','申请人','CS','STAFF','unused')
+                ON CONFLICT DO NOTHING
+                """);
+        UUID present = application(room, "APPROVED", 3600);
+        UUID missing = UUID.randomUUID();
+        UUID ticket = UUID.randomUUID();
+
+        var isolated = new TransactionTemplate(transactions);
+        isolated.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+        assertThatThrownBy(() -> isolated.executeWithoutResult(status -> notices.notifyAffected(
+                room, ticket, "BX-009272", "CS", List.of(present, missing))))
+                .isInstanceOfSatisfying(InternalApiFailure.class, failure -> {
+                    assertThat(failure.code()).isEqualTo("M2_APPLICATION_MISSING");
+                    assertThat(failure.getStatusCode().value()).isEqualTo(409);
+                });
+        assertThat(db.queryForObject("SELECT count(*) FROM notification_outbox WHERE business_key LIKE ?",
+                Integer.class, "M3:" + ticket + ":%")).isZero();
     }
 
     private UUID application(String room, String status, int offset) {

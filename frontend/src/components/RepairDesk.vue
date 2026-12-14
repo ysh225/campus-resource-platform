@@ -49,7 +49,12 @@ const visible = computed(() => tickets.value.filter(ticket => {
 let listVersion = 0
 
 function hasPendingWork() {
-  return tickets.value.some(ticket => ticket.pendingAction != null)
+  return tickets.value.some(ticket => {
+    const coreStillPolling = ticket.pendingAction != null
+      && ticket.command?.status !== 'NEEDS_REVIEW'
+      && ticket.command?.status !== 'REJECTED'
+    return coreStillPolling || ticket.notificationCommand?.retryable === true
+  })
 }
 
 function clearPollTimer() {

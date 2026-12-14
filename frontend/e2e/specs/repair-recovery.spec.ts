@@ -198,16 +198,23 @@ test.describe('M3 Cross-Service Fault Injection & Auto-Recovery E2E (WP-02b)', (
       const startStatus = startResponse.status()
       const startBody = (await startResponse.json().catch(() => null)) as {
         message?: string
+        code?: string
+        status?: string
+        needsReview?: boolean
       } | null
       await postReloadPromise
 
       // Verify real M3 offline start contract (503 + pending command enqueued, no premature success/block).
       expect(startStatus).toBe(503)
-      expect(startBody?.message ?? '').toContain('操作已登记')
+      expect(startBody?.code).toBe('COMMAND_OUTCOME_PENDING')
+      expect(startBody?.status).toBe('UNCERTAIN')
+      expect(startBody?.needsReview).toBe(false)
+      expect(startBody?.message ?? '').toContain('操作正在安全同步')
 
-      await expect(card).toContainText('正在同步开工')
+      await expect(card).toContainText('结果未确认')
+      await expect(card).toContainText('系统正在安全核验')
       await expect(card).not.toContainText('维修中')
-      await expect(techPage.getByRole('alert')).toContainText('操作已登记')
+      await expect(techPage.getByRole('alert')).toContainText('结果尚未确认')
 
       const listAfterStartRes = await techPage.request.get('/api/repairs')
       expect(listAfterStartRes.status()).toBe(200)
@@ -241,7 +248,7 @@ test.describe('M3 Cross-Service Fault Injection & Auto-Recovery E2E (WP-02b)', (
         .toBeGreaterThanOrEqual(2)
       const pollsDuringOutage = pollTimestampsMs.length - pollsBeforeWindow
       expect(pollsDuringOutage).toBeLessThanOrEqual(5)
-      await expect(card).toContainText('正在同步开工')
+      await expect(card).toContainText('结果未确认')
       await expect(card).toContainText(ticket.reference)
 
       // FT-03: verify duplicate submit & conflicting action protection while pending.
@@ -275,7 +282,7 @@ test.describe('M3 Cross-Service Fault Injection & Auto-Recovery E2E (WP-02b)', (
 
       // Page stays untouched — wait for RepairDeliveryJob retry (<=17s) + RepairDesk auto-poll (<=30s).
       await expect(card).toContainText('维修中', { timeout: 65_000 })
-      await expect(card).not.toContainText('正在同步开工', { timeout: 5_000 })
+      await expect(card).not.toContainText('结果未确认', { timeout: 5_000 })
       await expect(card.getByRole('button', { name: '登记完工' })).toBeVisible({ timeout: 5_000 })
       const tUiConverged = Date.now()
 

@@ -10,6 +10,25 @@ export const statusLabels = {
 
 export type RepairStatus = keyof typeof statusLabels
 
+export type RepairCommandStatus =
+  | 'PENDING'
+  | 'RETRYABLE'
+  | 'UNCERTAIN'
+  | 'SUCCEEDED'
+  | 'REJECTED'
+  | 'NEEDS_REVIEW'
+
+export type RepairCommand = {
+  operation: 'START' | 'ACCEPT' | 'NOTIFY'
+  status: RepairCommandStatus
+  errorCode: string | null
+  lastAttemptAt: string | null
+  nextRetryAt: string | null
+  retryable: boolean
+  needsReview: boolean
+  canRetry: boolean
+}
+
 export const stepLabels: Record<string, string> = {
   REPORTED: '提交报修',
   ASSIGNED: '派单',
@@ -19,6 +38,8 @@ export const stepLabels: Record<string, string> = {
   ACCEPTED: '验收通过',
   RESPONSE_ESCALATED: '响应超时已升级',
   RESOLUTION_ESCALATED: '维修超时已升级',
+  COMMAND_REVIEWED: '命令人工核验',
+  COMMAND_RETRIED: '命令重新发起',
 }
 
 export type RepairTicket = RoomLocation & {
@@ -30,6 +51,8 @@ export type RepairTicket = RoomLocation & {
   technician: string | null
   description: string
   pendingAction?: 'START' | 'ACCEPT' | null
+  command?: RepairCommand | null
+  notificationCommand?: RepairCommand | null
   status: RepairStatus
   reportedAt: string
   deadline: string | null
