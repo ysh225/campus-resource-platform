@@ -51,6 +51,91 @@ function Get-CampusRecoveryPath {
   return $StatePath + ".recovery.json"
 }
 
+function Get-CampusMeshTokenPath {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$StatePath
+  )
+  return $StatePath + ".mesh.dpapi"
+}
+
+function Save-CampusMeshToken {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$StatePath,
+    [Parameter(Mandatory = $true)]
+    [string]$RunId,
+    [Parameter(Mandatory = $true)]
+    [string]$Token
+  )
+  $parsedRunId = [guid]::Empty
+  if (-not [guid]::TryParse($RunId, [ref]$parsedRunId) -or [string]::IsNullOrWhiteSpace($Token)) {
+    throw "Invalid verification mesh token parameters."
+  }
+  Add-Type -AssemblyName System.Security -ErrorAction Stop
+  $normalizedRunId = $parsedRunId.ToString("N")
+  $plainBytes = [Text.Encoding]::UTF8.GetBytes($Token)
+  $entropy = [Text.Encoding]::UTF8.GetBytes("campus-mesh:$normalizedRunId")
+  $protected = [System.Security.Cryptography.ProtectedData]::Protect(
+    $plainBytes,
+    $entropy,
+    [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+  )
+  $path = Get-CampusMeshTokenPath -StatePath $StatePath
+  $dir = Split-Path -Parent $path
+  if (-not [string]::IsNullOrWhiteSpace($dir)) {
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  }
+  $temp = $path + "." + [guid]::NewGuid().ToString("N") + ".tmp"
+  try {
+    [IO.File]::WriteAllBytes($temp, $protected)
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+      [IO.File]::Replace($temp, $path, $null)
+    } else {
+      [IO.File]::Move($temp, $path)
+    }
+  } finally {
+    if (Test-Path -LiteralPath $temp -PathType Leaf) {
+      Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+function Read-CampusMeshToken {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$StatePath,
+    [Parameter(Mandatory = $true)]
+    [string]$RunId
+  )
+  $parsedRunId = [guid]::Empty
+  if (-not [guid]::TryParse($RunId, [ref]$parsedRunId)) {
+    throw "Invalid verification run identifier."
+  }
+  $path = Get-CampusMeshTokenPath -StatePath $StatePath
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+    throw "Missing verification mesh token for this run."
+  }
+  Add-Type -AssemblyName System.Security -ErrorAction Stop
+  $normalizedRunId = $parsedRunId.ToString("N")
+  $entropy = [Text.Encoding]::UTF8.GetBytes("campus-mesh:$normalizedRunId")
+  try {
+    $protected = [IO.File]::ReadAllBytes($path)
+    $plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+      $protected,
+      $entropy,
+      [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+    )
+    $token = [Text.Encoding]::UTF8.GetString($plainBytes)
+    if ([string]::IsNullOrWhiteSpace($token)) {
+      throw "Empty mesh token."
+    }
+    return $token
+  } catch {
+    throw "Unable to read trusted verification mesh token for this run."
+  }
+}
+
 function Enter-CampusRunLock {
   param(
     [Parameter(Mandatory = $true)]
@@ -107,6 +192,9 @@ function Assert-CampusStatePathAvailable {
   $recoveryPath = Get-CampusRecoveryPath -StatePath $StatePath
   if (Test-Path -LiteralPath $recoveryPath -PathType Leaf) {
     throw "A verification recovery record exists and must be reviewed before starting another run."
+  }
+  if (Test-Path -LiteralPath (Get-CampusMeshTokenPath -StatePath $StatePath) -PathType Leaf) {
+    throw "A verification mesh token exists and must be cleaned before starting another run."
   }
   if (Test-Path -LiteralPath ($StatePath + ".fixture.json") -PathType Leaf) {
     throw "A fixture manifest exists and must be finalized or recovered before starting another run."
@@ -991,7 +1079,8 @@ function Remove-CampusStateFiles {
   if ($State) {
     Remove-CampusHandoffFilesForState -StatePath $StatePath -State $State
   }
-  foreach ($path in @($StatePath, (Get-CampusRecoveryPath -StatePath $StatePath))) {
+  $meshPath = Get-CampusMeshTokenPath -StatePath $StatePath
+  foreach ($path in @($StatePath, (Get-CampusRecoveryPath -StatePath $StatePath), $meshPath)) {
     if (Test-Path -LiteralPath $path -PathType Leaf) {
       Remove-Item -LiteralPath $path -Force -ErrorAction Stop
     }
@@ -1003,6 +1092,7 @@ function Remove-CampusStateFiles {
   }
   return -not (Test-Path -LiteralPath $StatePath -PathType Leaf) -and
     -not (Test-Path -LiteralPath (Get-CampusRecoveryPath -StatePath $StatePath) -PathType Leaf) -and
+    -not (Test-Path -LiteralPath $meshPath -PathType Leaf) -and
     $handoffsRemaining -eq 0
 }
 

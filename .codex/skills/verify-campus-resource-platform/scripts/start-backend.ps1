@@ -164,6 +164,7 @@ try {
 
   $state = New-CampusRunState -Root $root -TargetDatabase $target -RunId $RunId
   Save-CampusRunState -StatePath $StatePath -State $state -ExpectedRepoRoot $root
+  Save-CampusMeshToken -StatePath $StatePath -RunId $RunId -Token $internalToken
 
   $seat = Start-JavaService "seat" 8092 "Seat"
   $ownedProcesses += $seat
