@@ -1,6 +1,7 @@
 package edu.campus.repair;
 
 import java.security.Principal;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -67,8 +68,27 @@ class RepairController {
         return orders.returnForRepair(actor.getName(), id, request.note);
     }
 
+    @PostMapping("/{id}/commands/{operation}/review")
+    RepairCommands.CommandView review(Principal actor, @PathVariable UUID id,
+                                      @PathVariable RepairCommands.Operation operation) {
+        return orders.review(actor.getName(), id, operation);
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
-    ResponseEntity<Map<String, String>> error(ResponseStatusException ex) {
-        return ResponseEntity.status(ex.getStatusCode()).body(Map.of("message", ex.getReason()));
+    ResponseEntity<Map<String, Object>> error(ResponseStatusException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("message", ex.getReason());
+        if (ex instanceof RepairCommandFailure failure) {
+            var command = failure.command();
+            body.put("code", command.needsReview() ? "COMMAND_NEEDS_REVIEW"
+                    : command.status() == RepairCommandStatus.REJECTED
+                    ? "COMMAND_REJECTED" : "COMMAND_OUTCOME_PENDING");
+            body.put("operation", command.operation());
+            body.put("status", command.status());
+            body.put("retryable", command.retryable());
+            body.put("needsReview", command.needsReview());
+            body.put("nextRetryAt", command.nextRetryAt());
+        }
+        return ResponseEntity.status(ex.getStatusCode()).body(body);
     }
 }

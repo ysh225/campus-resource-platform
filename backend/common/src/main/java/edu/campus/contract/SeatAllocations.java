@@ -10,6 +10,9 @@ public interface SeatAllocations {
                 Instant deadline, UUID attemptId) {}
     record RepairStart(String actor, String reference) {}
     record RepairRelease(String actor) {}
+    record RepairReceipt(UUID ticketId, String roomId, String blockRoomId, boolean exists,
+                         Instant blockedAt, Instant releasedAt, List<UUID> applicationIds,
+                         boolean fencingActive) {}
 
     void occupy(String roomId, UUID application, Instant start, Instant end, String applicantDepartment,
                 String reference, Instant deadline, UUID attemptId);
@@ -18,4 +21,5 @@ public interface SeatAllocations {
     /** Active, unexpired whole-room applications captured when the work order first blocked the room. */
     List<UUID> startRepair(String roomId, UUID ticket, String actor, String reference);
     void releaseRepair(String roomId, UUID ticket, String actor);
+    RepairReceipt repairReceipt(String roomId, UUID ticket);
 }

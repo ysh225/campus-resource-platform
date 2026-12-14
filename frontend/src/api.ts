@@ -14,8 +14,20 @@ export type DailyCode = RoomLocation & { roomId: string; roomName: string; date:
 export const outlets: Record<Outlet, string> = { FIXED: '固定插座', RAIL: '导轨插座', NONE: '无插座' }
 export const hourLabel = (hour: number) => String(hour).padStart(2, '0') + ':00'
 
+export type ApiErrorBody = {
+  message?: string
+  code?: string
+  operation?: 'START' | 'ACCEPT' | 'NOTIFY'
+  status?: 'PENDING' | 'RETRYABLE' | 'UNCERTAIN' | 'SUCCEEDED' | 'REJECTED' | 'NEEDS_REVIEW'
+  retryable?: boolean
+  needsReview?: boolean
+  nextRetryAt?: string | null
+}
+
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message) }
+  constructor(public status: number, message: string, public body: ApiErrorBody = {}) {
+    super(message)
+  }
 }
 
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
@@ -29,7 +41,7 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
       response.status === 401 ? '请重新登录。' :
       response.status === 403 ? '当前账号没有这项操作权限。' :
       '服务暂时不可用，请稍后重试。'
-    ))
+    ), body ?? {})
   }
   return response
 }

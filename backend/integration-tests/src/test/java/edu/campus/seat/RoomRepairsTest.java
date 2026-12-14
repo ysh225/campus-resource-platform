@@ -30,6 +30,7 @@ class RoomRepairsTest {
     private static final String STUDENT = "repair-seat-student";
     private static final String MANAGER = "repair-seat-manager";
     private final String room = "repair-" + UUID.randomUUID();
+    private final String otherRoom = "repair-other-" + UUID.randomUUID();
     private final String seat = room + "-a";
 
     @Autowired JdbcTemplate db;
@@ -50,6 +51,7 @@ class RoomRepairsTest {
             ON CONFLICT DO NOTHING
             """, STUDENT, MANAGER);
         db.update("INSERT INTO seat_room(id,name,open_hour,close_hour) VALUES (?,?,8,22)", room, "维修联调");
+        db.update("INSERT INTO seat_room(id,name,open_hour,close_hour) VALUES (?,?,8,22)", otherRoom, "其他教室");
         db.update("INSERT INTO seat_catalog(id,room_id,label,outlet) VALUES (?,?,'A','FIXED')", seat, room);
         db.update("INSERT INTO seat_room_manager VALUES (?,?)", room, MANAGER);
         db.update("INSERT INTO access_grant(username,role_name,scope,scope_value) VALUES (?,'运营查看','ROOM',?)",
@@ -65,6 +67,7 @@ class RoomRepairsTest {
         db.update("DELETE FROM access_grant WHERE scope='ROOM' AND scope_value=?", room);
         db.update("DELETE FROM seat_room_manager WHERE room_id=?", room);
         db.update("DELETE FROM seat_catalog WHERE room_id=?", room);
+        db.update("DELETE FROM seat_room WHERE id=?", otherRoom);
         db.update("DELETE FROM seat_room WHERE id=?", room);
     }
 
@@ -200,6 +203,40 @@ class RoomRepairsTest {
         assertEquals(checked ? "已签到教室开始维修" : "座位预约因场地维修已取消", mailSubject(ticket, booked.id()));
         assertEquals(1, notificationCount(ticket));
         assertEquals(0, catalog.stats(MANAGER, DAY, room).getFirst().violations());
+    }
+
+    @Test
+    void receiptReportsTheExactTicketRoomApplicationsAndReleaseFenceWithoutWriting() {
+        UUID application = UUID.randomUUID();
+        var from = START.plusSeconds(3600);
+        tx.executeWithoutResult(t -> occupancy.occupy(room, application, from, from.plusSeconds(3600)));
+        UUID ticket = UUID.randomUUID();
+        start(ticket);
+        int audits = db.queryForObject("SELECT count(*) FROM audit_event", Integer.class);
+
+        var active = repairs.receipt(room, ticket);
+        assertEquals(ticket, active.ticketId());
+        assertEquals(room, active.roomId());
+        assertEquals(room, active.blockRoomId());
+        assertTrue(active.exists());
+        assertNotNull(active.blockedAt());
+        assertNull(active.releasedAt());
+        assertEquals(java.util.List.of(application), active.applicationIds());
+        assertFalse(active.fencingActive());
+
+        var wrongRoom = repairs.receipt(otherRoom, ticket);
+        assertEquals(room, wrongRoom.blockRoomId());
+        assertTrue(wrongRoom.exists());
+        var missing = repairs.receipt(room, UUID.randomUUID());
+        assertFalse(missing.exists());
+        assertNull(missing.blockRoomId());
+        assertEquals(audits, db.queryForObject("SELECT count(*) FROM audit_event", Integer.class));
+
+        release(ticket);
+        var released = repairs.receipt(room, ticket);
+        assertTrue(released.exists());
+        assertNotNull(released.releasedAt());
+        assertTrue(released.fencingActive());
     }
 
     @Test

@@ -39,4 +39,8 @@ public class SeatCommands implements SeatAllocations {
     @Override public void releaseRepair(String roomId, UUID ticket, String actor) {
         repairs.release(roomId, ticket, actor);
     }
+
+    @Override public RepairReceipt repairReceipt(String roomId, UUID ticket) {
+        return repairs.receipt(roomId, ticket);
+    }
 }

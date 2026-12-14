@@ -30,7 +30,7 @@ export default defineConfig({
   testIgnore:
     process.env.CAMPUS_ENABLE_FAULT_E2E === 'true'
       ? []
-      : ['**/repair-recovery.spec.ts'],
+      : ['**/repair-recovery.spec.ts', '**/repair-failure-contracts.spec.ts'],
   fullyParallel: false,
   workers: 1,
   forbidOnly: Boolean(process.env.CI),

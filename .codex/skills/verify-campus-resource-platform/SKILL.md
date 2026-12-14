@@ -113,6 +113,54 @@ The finalizer refuses when the state still exists, a verification port is occupi
 
 `fixture-finalize.ps1` keeps its conservative behavior. It never deletes business data and does not accept `-AllowBusinessDataDeletion`.
 
+### Repair command lifecycle
+
+WP-03 records durable `START`, `ACCEPT`, and `NOTIFY` delivery state in `repair_command`:
+
+```text
+PENDING -> RETRYABLE/UNCERTAIN -> SUCCEEDED
+                         \-> NEEDS_REVIEW -> manual recheck -> PENDING
+REJECTED -> explicit operation request -> PENDING
+```
+
+`attempt_count` is the retry-budget counter and can reset only after explicit review/requeue. `fencing_token` is a monotonic `bigint` execution identifier that is never reset. `review`/`requeue` immediately invalidate old executions by advancing the token. Delivery uses a short database claim with `lease_until`, performs HTTP outside a local transaction, and finalizes local business state only after a fenced check plus acknowledgement. Never use `attempt_count` as a fencing token.
+
+Read the current command state without changing it:
+
+```sql
+SELECT order_id,operation,status,attempt_count,first_attempt_at,last_attempt_at,
+       last_http_status,last_error_code,ever_uncertain,retry_at,review_since,completed_at
+FROM repair_command
+WHERE order_id = '<ticket UUID>'
+ORDER BY operation;
+```
+
+Run this only against the current run-owned `campus_smoke` target. Never manually update the status to make a test pass. `PENDING`, `RETRYABLE`, and `UNCERTAIN` are eligible for automatic delivery; `NEEDS_REVIEW` is not. `NOTIFY` never blocks the core repair workflow.
+
+V23 adds fencing and lease columns and normalizes terminal rows so an old M3 worker cannot select them. Do not modify V22 or any earlier applied migration. The V22 trigger comment is historical and is not a rollback guarantee: stop old M3 workers, apply V23, then start contract-compatible new services. Old and new M3 must not run in parallel, and rollback to the old M3 binary is not supported after terminal-state retry rows have been introduced.
+
+The guarded recheck endpoint is:
+
+```text
+POST /api/repairs/<ticket UUID>/commands/<START|ACCEPT|NOTIFY>/review
+```
+
+The assigned technician may recheck `START`, the reporter may recheck `ACCEPT`, and a room-scoped dispatcher may recheck `NOTIFY`. A successful HTTP call only means the command was requeued and synchronously attempted. Confirm success from the work-order business state and the receipt, not from the endpoint response.
+
+M1 exposes a read-only receipt:
+
+```text
+GET /internal/seat/rooms/<room>/repairs/<ticket UUID>/receipt
+```
+
+It returns the requested ticket and room, actual block room, existence, block/release times, affected application IDs, and fencing state. A missing receipt is not proof that START produced no effect. A released or fenced block is not a valid START receipt. ACCEPT requires a released block in the same room; a 204 from release alone is insufficient.
+
+For a run interrupted after process cleanup, use `fixture-business-recover.ps1` before any explicit cleanup. Preserve commands in `PENDING`, `RETRYABLE`, `UNCERTAIN`, or `NEEDS_REVIEW`; they are recovery evidence, not disposable rows. If the services are stopped and ownership is proven, `fixture-business-finalize.ps1` may remove the exact inventory after its normal double authorization. Append-only audit rows remain.
+
+Do not claim response-loss coverage from a mock alone. WP-02c must use a minimal test-only proxy for the real M1/M2 successful-response loss windows and keep the diagnostic output free of credentials.
+
+`fault-proxy.ps1 -Action Enable` requires a clean Fixture run: it rejects the request if the run's room or accounts already contain repair orders, holds, applications, reservations, or notification outbox rows. Run `repair-failure-contracts.spec.ts` on a separate cold-started run from normal E2E and WP-02b. Keep the default 14-test discovery unchanged; WP-02c remains explicitly opt-in.
+
 ### Teardown
 
 Use the cleanup script after every run:

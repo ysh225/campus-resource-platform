@@ -20,7 +20,7 @@ class RepairDeliveryJob {
                 if (key.operation() == RepairCommands.Operation.NOTIFY) commands.deliverNotice(key);
                 else commands.deliverSeat(key);
             } catch (RuntimeException failure) {
-                commands.defer(key,failure);
+                commands.recordFailure(failure);
             }
         }
     }

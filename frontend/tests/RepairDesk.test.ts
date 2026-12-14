@@ -456,4 +456,58 @@ describe('RepairDesk pending polling', () => {
     await advance(300_000)
     expect(requestMock).toHaveBeenCalledTimes(2)
   })
+
+  it('stops automatic checks when a command requires manual review', async () => {
+    requestMock.mockResolvedValue([repair({
+      pendingAction: 'START',
+      status: 'ASSIGNED',
+      canStart: false,
+      command: {
+        operation: 'START',
+        status: 'NEEDS_REVIEW',
+        errorCode: 'RETRY_EXHAUSTED',
+        lastAttemptAt: '2026-12-12T00:00:10Z',
+        nextRetryAt: null,
+        retryable: false,
+        needsReview: true,
+        canRetry: true,
+      },
+    })])
+
+    const w = mountDesk()
+    await settle()
+    await advance(300_000)
+
+    expect(requestMock).toHaveBeenCalledTimes(1)
+    expect(card(w).props('ticket').pendingAction).toBe('START')
+    expect(card(w).props('ticket').command.status).toBe('NEEDS_REVIEW')
+  })
+
+  it('polls an independent retryable notification without marking core work pending', async () => {
+    requestMock.mockResolvedValue([repair({
+      pendingAction: null,
+      status: 'CLOSED',
+      canStart: false,
+      canComplete: false,
+      canAccept: false,
+      notificationCommand: {
+        operation: 'NOTIFY',
+        status: 'RETRYABLE',
+        errorCode: 'M1_UNAVAILABLE',
+        lastAttemptAt: '2026-12-12T00:00:10Z',
+        nextRetryAt: '2026-12-12T00:00:20Z',
+        retryable: true,
+        needsReview: false,
+        canRetry: false,
+      },
+    })])
+
+    const w = mountDesk()
+    await settle()
+    expect(card(w).props('ticket').pendingAction).toBeNull()
+
+    await advance(3_000)
+
+    expect(requestMock).toHaveBeenCalledTimes(2)
+  })
 })

@@ -8,7 +8,8 @@ This directory contains the project-local Playwright Test setup and formal authe
 - `e2e/specs/repair.spec.ts`: M3 core repair creation, BX references, full lifecycle, persistence, return/rework, technician reassignment, and multi-role permission isolation (`M3-E2E-01` through `M3-E2E-05`, `M3-E2E-08`).
 - `e2e/specs/repair-integration.spec.ts`: same-room dual repair tickets with independent M1 blocks and M1/M2 cross-module integration (`M3-E2E-06`, `M3-E2E-07`).
 - `e2e/specs/repair-recovery.spec.ts`: opt-in M1 (`seat-service`) outage, pending feedback, duplicate-submit guard, automatic polling recovery without manual refresh, and post-recovery consistency (`WP-02b`, excluded from default `npm run test:e2e` / CI unless `CAMPUS_ENABLE_FAULT_E2E=true`).
-- `e2e/fault.ts`: safe wrapper invoking `.codex/skills/verify-campus-resource-platform/scripts/fault-seat.ps1` with explicit run-ownership and opt-in guards (`CAMPUS_ENABLE_FAULT_E2E=true`, `CAMPUS_FAULT_INJECTION=true`, `CAMPUS_ALLOW_DB_WRITES=true`, `CAMPUS_FAULT_STATE_PATH`).
+- `e2e/specs/repair-failure-contracts.spec.ts`: opt-in WP-02c real cross-service failure contract E2E using the test-only loopback proxy (`fault-proxy.js` / `fault-proxy.ps1`) to verify real M1/M2 committed response loss (`START`, `ACCEPT`, `NOTIFY`), malformed 200 replies after commit, `NEEDS_REVIEW` polling stop, manual review RBAC, and safe recovery (excluded from default `npm run test:e2e` / CI unless `CAMPUS_ENABLE_FAULT_E2E=true`).
+- `e2e/fault.ts`, `e2e/fault-proxy.ts`: safe wrappers invoking `.codex/skills/verify-campus-resource-platform/scripts/fault-seat.ps1` and `fault-proxy.ps1` with explicit run-ownership and opt-in guards (`CAMPUS_ENABLE_FAULT_E2E=true`, `CAMPUS_FAULT_INJECTION=true`, `CAMPUS_ALLOW_DB_WRITES=true`, `CAMPUS_FAULT_STATE_PATH`).
 - `e2e/auth.ts`, `e2e/repair-helpers.ts`: sanitized login/logout and M3 UI helpers (entering passwords via `locator.evaluate` so Playwright HTML reports never record plaintext passwords in step titles) and console/network diagnostics.
 - `e2e/fixture.ts`, `e2e/business.ts`: strict loader for the Verification Skill's `READY` fixture manifest and safe business-observation recorder.
 
@@ -48,7 +49,7 @@ The default is `http://127.0.0.1:5176`. The configuration rejects non-loopback h
 
 Chromium, screenshots, traces, and reports are local verification artifacts. `test-results` and `playwright-report` are ignored by Git. Trace files can contain request metadata, so inspect and sanitize them before sharing outside the project.
 
-Business workflow E2E specifications (M3 repair tickets, approvals, reservations) belong to `WP-02a-3`. Authentication specifications (`e2e/specs/auth.spec.ts`) explicitly disable Playwright trace capture (`test.use({ trace: 'off' })`) so plaintext passwords, Session Cookies, and CSRF tokens are never written to `trace.zip`.
+Business workflow specifications cover the approved M3 repair, approval, and reservation journeys. Authentication specifications (`e2e/specs/auth.spec.ts`) explicitly disable Playwright trace capture (`test.use({ trace: 'off' })`) so plaintext passwords, Session Cookies, and CSRF tokens are never written to `trace.zip`.
 
 ## Owned fixture contract
 
@@ -129,6 +130,78 @@ Business deletion is a separate operation with two explicit switches:
 ```
 
 The finalizer requires all services to be stopped. It deletes exact inventoried business IDs and the Fixture in one transaction, then preserves append-only audit rows. If inventory changed, foreign references exist, commands could still run because services are active, or the manifest is damaged, it fails closed and keeps recovery evidence.
+
+## WP-03 command lifecycle contract
+
+`RepairTicket` keeps the existing `pendingAction` field and adds an optional `command` object:
+
+```ts
+command?: {
+  operation: 'START' | 'ACCEPT' | 'NOTIFY'
+  status: 'PENDING' | 'RETRYABLE' | 'UNCERTAIN' | 'SUCCEEDED' | 'REJECTED' | 'NEEDS_REVIEW'
+  errorCode: string | null
+  lastAttemptAt: string | null
+  nextRetryAt: string | null
+  retryable: boolean
+  needsReview: boolean
+  canRetry: boolean
+}
+```
+
+`pendingAction` remains the coarse operation lock for `START`/`ACCEPT`. It stays set for `PENDING`, `RETRYABLE`, `UNCERTAIN`, and `NEEDS_REVIEW`; `NOTIFY` never enters `pendingAction`. The browser must not infer success from a cleared `pendingAction`. Success requires the expected business state: `START` must reach at least `IN_PROGRESS`, and `ACCEPT` must reach `CLOSED`.
+
+`canRetry` is calculated for the current authenticated viewer. It is true only when that user is actually allowed to execute the recheck: assigned technician with room-scoped `REPAIR_WORK` for `START`, original reporter for `ACCEPT`, and room-scoped `REPAIR_DISPATCH` for `NOTIFY`. It is display guidance, not authorization; the review endpoint always checks permission again.
+
+`nextRetryAt` is non-null only in an automatic-retry state (`PENDING`, `RETRYABLE`, or `UNCERTAIN`). `SUCCEEDED`, `REJECTED`, and `NEEDS_REVIEW` return `null`. The browser checks both `retryable` and `nextRetryAt` before rendering a retry time.
+
+Dispatchers receive a separate `notificationCommand` field for the `NOTIFY` operation. It is never merged into `command`, `pendingAction`, or core work-order action visibility. Other roles receive no `notificationCommand`. A notification `NEEDS_REVIEW` remains visible and recoverable after the work order is `CLOSED`.
+
+The UI meaning is fixed:
+
+| Command status | Browser behavior |
+|---|---|
+| `PENDING` | Show synchronization in progress. |
+| `RETRYABLE` | Show a temporary dependency problem and automatic retry. |
+| `UNCERTAIN` | Show an unconfirmed result and keep conflicting actions blocked. |
+| `NEEDS_REVIEW` | Stop automatic polling, keep conflicting actions blocked, and show the guarded recheck action. |
+| `REJECTED` | Show an explicit failure, never success. The normal operation may be requested again only through the server-side safe reuse rule. |
+| `SUCCEEDED` | The server has accepted the command; the ticket business state still supplies the user-visible success evidence. |
+
+A rejected command response uses the safe command error shape:
+
+```json
+{
+  "code": "COMMAND_NEEDS_REVIEW",
+  "message": "操作结果需要重新核验，系统已暂停自动重试，相关业务仍保持限制。",
+  "operation": "START",
+  "status": "NEEDS_REVIEW",
+  "retryable": false,
+  "needsReview": true,
+  "nextRetryAt": null
+}
+```
+
+This shape never exposes a downstream stack, internal service token, or authentication detail. The guarded recheck endpoint is:
+
+```http
+POST /api/repairs/{ticketId}/commands/{START|ACCEPT|NOTIFY}/review
+```
+
+Only the original operation owner can request a recheck: the assigned technician for `START`, the reporter for `ACCEPT`, and a room-scoped dispatcher for `NOTIFY`. A recheck only requeues real receipt/idempotency verification. The HTTP response is not proof of success; the browser must reload the ticket and wait for the real business state.
+
+The existing polling rules stay in force: `workers=1`, `retries=0`, the 3/5/10/20/30 second browser backoff, singleflight, the five-minute window, manual refresh, and unmount cleanup. `NEEDS_REVIEW` is intentionally outside automatic polling.
+
+WP-02c uses the explicit `e2e/specs/repair-failure-contracts.spec.ts` suite and requires a clean run-owned fixture. `fault-proxy.ps1 -Action Enable` refuses to start if the fixture room or accounts already contain repair orders, holds, applications, reservations, or notifications. Run WP-02c on its own cold-started Fixture before normal/WP-02b tests, then finalize that run. Do not reuse the same room across WP-02c, WP-02b, and normal E2E in one run.
+
+For WP-02c lost-response verification, use a minimal test-only proxy in front of M1/M2. Do not add a production fault switch and do not replace browser tests with HTTP smoke. The proxy scenarios are:
+
+1. Let `PUT .../repairs/{ticket}` reach M1, then drop the successful response.
+2. Let `PUT .../repairs/{ticket}/release` reach M1, then drop the successful response.
+3. Let M2 enqueue notifications, then drop the successful response.
+4. Keep a request blocked until its read timeout expires.
+5. Return a malformed successful body without changing the downstream effect.
+
+Headed acceptance must observe the pending text, blocked conflicting buttons, unknown/review messaging, manual recheck, automatic recovery, and final `IN_PROGRESS` or `CLOSED` state. Preserve only sanitized evidence.
 
 ## Windows fault recovery
 

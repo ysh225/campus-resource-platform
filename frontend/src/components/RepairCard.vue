@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ApiError, campusTimestamp, explain, post, request } from '../api'
-import { statusLabels, stepLabels, type RepairTicket } from './repair'
+import { statusLabels, stepLabels, type RepairCommand, type RepairCommandStatus, type RepairTicket } from './repair'
 import RecordHeader from './RecordHeader.vue'
 
 type Action = 'assign' | 'start' | 'complete' | 'accept' | 'return'
@@ -17,6 +17,7 @@ const rating = ref<number | ''>('')
 const note = ref('')
 const busy = ref(false)
 const submitting = ref(false)
+const recheckingOperation = ref<RepairCommand['operation'] | null>(null)
 const error = ref('')
 const ticketPath = computed(() => '/repairs/' + encodeURIComponent(props.ticket.id))
 const responsePhase = computed(() => ['REPORTED', 'ASSIGNED'].includes(props.ticket.status))
@@ -46,6 +47,85 @@ const activeEscalation = computed(() => {
   }
   return null
 })
+const command = computed(() => props.ticket.command ?? null)
+const notification = computed(() => props.ticket.notificationCommand ?? null)
+const activeCommand = computed(() =>
+  command.value && ['START', 'ACCEPT'].includes(command.value.operation)
+    && command.value.status !== 'SUCCEEDED'
+    ? command.value
+    : null
+)
+const activeNotification = computed(() =>
+  notification.value && notification.value.status !== 'SUCCEEDED'
+    ? notification.value
+    : null
+)
+const commandAction = computed(() => command.value?.operation === 'ACCEPT' ? '验收' : '开工')
+const commandLabels: Record<RepairCommandStatus, string> = {
+  PENDING: '正在同步',
+  RETRYABLE: '暂时故障',
+  UNCERTAIN: '结果未确认',
+  SUCCEEDED: '操作已确认',
+  REJECTED: '操作被拒绝',
+  NEEDS_REVIEW: '需要重新核验',
+}
+const commandNotice = computed(() => {
+  if (!activeCommand.value) return ''
+  switch (activeCommand.value.status) {
+    case 'PENDING':
+      return `正在同步${commandAction.value}结果。`
+    case 'RETRYABLE':
+      return `${commandAction.value}服务暂时不可用，系统将自动重试。`
+    case 'UNCERTAIN':
+      return `${commandAction.value}结果尚未确认，系统正在安全核验；业务操作仍保持限制。`
+    case 'NEEDS_REVIEW':
+      return `${commandAction.value}自动重试已暂停，需要重新核验真实业务结果。`
+    case 'REJECTED':
+      return `${commandAction.value}已被明确拒绝，本次操作未成功。`
+    default:
+      return ''
+  }
+})
+const notificationNotice = computed(() => {
+  if (!activeNotification.value) return ''
+  switch (activeNotification.value.status) {
+    case 'PENDING':
+      return '通知正在同步，不影响维修流程。'
+    case 'RETRYABLE':
+      return '通知服务暂时不可用，系统将自动重试，不影响维修流程。'
+    case 'UNCERTAIN':
+      return '通知结果尚未确认，系统正在安全核验，不影响维修流程。'
+    case 'NEEDS_REVIEW':
+      return '通知自动重试已暂停，需要由调度人员重新核验。'
+    case 'REJECTED':
+      return '通知已被明确拒绝，不影响维修流程。'
+    default:
+      return ''
+  }
+})
+const displayStatus = computed(() => {
+  if (activeCommand.value) return commandLabels[activeCommand.value.status]
+  if (props.ticket.pendingAction === 'START') return '正在同步开工'
+  if (props.ticket.pendingAction === 'ACCEPT') return '正在同步验收'
+  return statusLabels[props.ticket.status]
+})
+const displayTone = computed(() => {
+  if (activeCommand.value?.status === 'NEEDS_REVIEW') return 'warning'
+  if (activeCommand.value?.status === 'REJECTED') return 'danger'
+  if (activeCommand.value) return 'pending'
+  if (props.ticket.pendingAction) return 'pending'
+  return stateTones[props.ticket.status]
+})
+const canRecheck = computed(() =>
+  !!command.value?.canRetry
+  && command.value.needsReview
+  && ['START', 'ACCEPT'].includes(command.value.operation)
+)
+const canRecheckNotification = computed(() =>
+  !!notification.value?.canRetry
+  && notification.value.needsReview
+  && notification.value.operation === 'NOTIFY'
+)
 
 function reset() {
   action.value = null
@@ -99,12 +179,42 @@ async function submit() {
     busy.value = false
   }
 }
+
+async function recheck(current: RepairCommand) {
+  if (!current.canRetry || !current.needsReview || recheckingOperation.value) return
+  recheckingOperation.value = current.operation
+  error.value = ''
+  try {
+    await post<RepairCommand>(
+      ticketPath.value + '/commands/' + current.operation + '/review',
+      {},
+    )
+    emit('reload', '已发起重新核验；在服务端确认真实业务状态前，本工单仍保持限制。')
+  } catch (failure) {
+    const reason = explain(failure)
+    if (failure instanceof ApiError && [403, 404, 409, 503].includes(failure.status)) {
+      emit('reload', reason)
+    } else {
+      error.value = reason
+    }
+  } finally {
+    recheckingOperation.value = null
+  }
+}
+
+function recheckCore() {
+  if (activeCommand.value) void recheck(activeCommand.value)
+}
+
+function recheckNotification() {
+  if (notification.value) void recheck(notification.value)
+}
 </script>
 
 <template>
   <article class="ticket">
     <RecordHeader :room-name="ticket.roomName" :location="ticket"
-      :status="ticket.pendingAction === 'START' ? '正在同步开工' : ticket.pendingAction === 'ACCEPT' ? '正在同步验收' : statusLabels[ticket.status]" :tone="stateTones[ticket.status]" />
+      :status="displayStatus" :tone="displayTone" />
     <p class="description">{{ ticket.description }}</p>
     <dl class="facts">
       <div class="ticket-reference"><dt>BX 单号</dt><dd>{{ referenceLabel }}</dd></div>
@@ -116,6 +226,27 @@ async function submit() {
     </dl>
     <p v-if="ticket.evaluation" class="description">验收评价 · {{ ticket.evaluation }}</p>
     <p v-if="activeEscalation" class="overdue">{{ activeEscalation }}</p>
+    <section v-if="commandNotice" class="command-state" :data-status="activeCommand?.status">
+      <p role="status">{{ commandNotice }}</p>
+      <p v-if="activeCommand?.retryable && activeCommand.nextRetryAt" class="data-note">
+        下次核验时间：{{ campusTimestamp(activeCommand.nextRetryAt) }}
+      </p>
+      <button v-if="canRecheck" type="button" class="record-action"
+        :disabled="recheckingOperation !== null" @click="recheckCore">
+        {{ recheckingOperation === activeCommand?.operation ? '正在核验…' : '重新核验操作' }}
+      </button>
+    </section>
+    <section v-if="notificationNotice" class="command-state notification-state"
+      :data-status="activeNotification?.status">
+      <p role="status">{{ notificationNotice }}</p>
+      <p v-if="activeNotification?.retryable && activeNotification.nextRetryAt" class="data-note">
+        下次核验时间：{{ campusTimestamp(activeNotification.nextRetryAt) }}
+      </p>
+      <button v-if="canRecheckNotification" type="button" class="record-action"
+        :disabled="recheckingOperation !== null" @click="recheckNotification">
+        {{ recheckingOperation === 'NOTIFY' ? '正在核验…' : '重新核验通知' }}
+      </button>
+    </section>
     <p v-if="syncNotice" role="alert" class="alert">{{ syncNotice }}</p>
     <details class="record-details">
       <summary>处理记录</summary>
@@ -177,4 +308,8 @@ summary { color: var(--green); cursor: pointer; width: fit-content; }
 .ticket-form { padding: 14px; border-radius: 8px; background: #f4f6f1; display: grid; gap: 12px; }
 .ticket-form select { max-width: 330px; }
 .overdue { color: #8d3529; font-size: .88rem; font-weight: 650; }
+.command-state { display: grid; gap: 8px; justify-items: start; padding: 12px; border-left: 4px solid #a36a00; background: #fff8e8; }
+.command-state[data-status='REJECTED'] { border-left-color: #9d2f24; background: #fff1ef; }
+.notification-state { border-left-color: #5b6f82; background: #f4f7fa; }
+.command-state p { margin: 0; }
 </style>

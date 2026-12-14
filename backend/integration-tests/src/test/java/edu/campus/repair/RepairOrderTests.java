@@ -6,8 +6,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import edu.campus.contract.SeatAllocations;
+import edu.campus.transport.InternalServiceFailure;
 import static org.mockito.Mockito.*;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -308,5 +310,102 @@ class RepairOrderTests {
         assertThat(orders.accept(reporter,id,5,"确认").status()).isEqualTo(RepairOrders.State.CLOSED);
         assertThat(activeHolds()).isZero();
         assertThat(actions(id)).containsExactly("REPORTED","ASSIGNED","STARTED","COMPLETED","ACCEPTED");
+    }
+
+    @Test
+    void reviewRechecksWithTheOriginalTechnicianAndKeepsTheCommandAudited() throws Exception {
+        UUID id = assign();
+        String ref = db.queryForObject("SELECT reference FROM repair_order WHERE id=?",String.class,id);
+        var configuration = new InternalServiceFailure(
+                HttpStatus.FORBIDDEN, "M1_FORBIDDEN", "internal authentication mismatch", false, null);
+        doThrow(configuration).doCallRealMethod().when(seats).startRepair(room,id,tech,ref);
+
+        denied(HttpStatus.CONFLICT, () -> orders.start(tech,id));
+        assertThat(db.queryForObject("""
+                SELECT status FROM repair_command WHERE order_id=? AND operation='START'
+                """,String.class,id)).isEqualTo("NEEDS_REVIEW");
+        http.perform(post("/api/repairs/{id}/start",id).with(user(tech)).with(csrf()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("COMMAND_NEEDS_REVIEW"))
+                .andExpect(jsonPath("$.status").value("NEEDS_REVIEW"))
+                .andExpect(jsonPath("$.needsReview").value(true))
+                .andExpect(jsonPath("$.retryable").value(false));
+        denied(HttpStatus.FORBIDDEN, () -> orders.review(dispatcher,id,RepairCommands.Operation.START));
+
+        var reviewed = orders.review(tech,id,RepairCommands.Operation.START);
+        assertThat(reviewed.status()).isEqualTo(RepairCommandStatus.SUCCEEDED);
+        assertThat(orders.list(reporter).getFirst().status()).isEqualTo(RepairOrders.State.IN_PROGRESS);
+        assertThat(actions(id)).contains("COMMAND_REVIEWED", "STARTED");
+        assertThat(db.queryForObject("""
+                SELECT count(*) FROM audit_event WHERE resource_type='REPAIR' AND resource_id=?
+                AND action='COMMAND_REVIEWED'
+                """,Integer.class,id.toString())).isOne();
+    }
+
+    @Test
+    void lateFailureCannotOverwriteASuccessfulCommand() {
+        UUID id = assign();
+        orders.start(tech,id);
+        var key = new RepairCommands.Key(id,RepairCommands.Operation.START);
+        long token = db.queryForObject("""
+                SELECT fencing_token FROM repair_command WHERE order_id=? AND operation='START'
+                """,Long.class,id);
+        var view = commands.recordFailure(new RepairCommands.DeliveryFailure(
+                key,1,token,clock.instant().minusSeconds(1),
+                new InternalServiceFailure(HttpStatus.SERVICE_UNAVAILABLE,
+                        "M1_UNAVAILABLE","late failure",true,null)));
+        assertThat(view.status()).isEqualTo(RepairCommandStatus.SUCCEEDED);
+        assertThat(db.queryForObject("""
+                SELECT status FROM repair_command WHERE order_id=? AND operation='START'
+                """,String.class,id)).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void retrySchedulingUsesDatabaseTimeInsteadOfTheBusinessDemoClock() {
+        UUID id = assign();
+        String ref = db.queryForObject("SELECT reference FROM repair_order WHERE id=?",String.class,id);
+        clock.now.set(Instant.parse("2020-01-01T00:00:00Z"));
+        doThrow(new InternalServiceFailure(HttpStatus.SERVICE_UNAVAILABLE,
+                "M1_UNAVAILABLE","offline",true,null))
+                .doCallRealMethod().when(seats).startRepair(room,id,tech,ref);
+
+        denied(HttpStatus.SERVICE_UNAVAILABLE, () -> orders.start(tech,id));
+        var key = new RepairCommands.Key(id,RepairCommands.Operation.START);
+        assertThat(commands.due()).doesNotContain(key);
+        assertThat(db.queryForObject("""
+                SELECT retry_at > clock_timestamp() FROM repair_command
+                WHERE order_id=? AND operation='START'
+                """,Boolean.class,id)).isTrue();
+    }
+
+    @Test
+    void notifyFailureDoesNotRollbackOrBlockTheCompletedRepairTransition() {
+        UUID id = assign();
+        orders.start(tech,id);
+        UUID application = UUID.randomUUID();
+        db.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    INSERT INTO repair_command(order_id,operation,actor,requested_at,application_ids,status)
+                    VALUES (?,'NOTIFY',?,?,?,'PENDING')
+                    """);
+            statement.setObject(1,id);
+            statement.setString(2,tech);
+            statement.setTimestamp(3,Timestamp.from(clock.instant()));
+            statement.setArray(4,connection.createArrayOf("uuid",new UUID[]{application}));
+            return statement;
+        });
+        var key = new RepairCommands.Key(id,RepairCommands.Operation.NOTIFY);
+        try {
+            commands.deliverNotice(key);
+            fail("Expected a durable notify failure");
+        } catch (RuntimeException failure) {
+            commands.recordFailure(failure);
+        }
+        assertThat(db.queryForObject("SELECT status FROM repair_order WHERE id=?",String.class,id))
+                .isEqualTo("IN_PROGRESS");
+        assertThat(db.queryForObject("""
+                SELECT status FROM repair_command WHERE order_id=? AND operation='NOTIFY'
+                """,String.class,id)).isEqualTo("NEEDS_REVIEW");
+        assertThat(orders.list(reporter).getFirst().pendingAction()).isNull();
     }
 }

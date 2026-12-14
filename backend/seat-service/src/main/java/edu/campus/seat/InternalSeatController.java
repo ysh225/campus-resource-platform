@@ -4,6 +4,7 @@ import edu.campus.contract.RoomDirectory;
 import edu.campus.contract.RoomDirectory.RoomInfo;
 import edu.campus.contract.SeatAllocations;
 import edu.campus.contract.SeatAllocations.*;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -49,12 +50,27 @@ class InternalSeatController {
         seats.releaseRepair(room,id,request.actor());
     }
 
+    @GetMapping("/{room}/repairs/{id}/receipt")
+    RepairReceipt receipt(@PathVariable String room, @PathVariable UUID id) {
+        return seats.repairReceipt(room,id);
+    }
+
     private static void requireActor(String actor) {
         if (actor == null || actor.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"维修操作者缺失");
     }
 
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String,String>> error(ResponseStatusException failure) {
-        return ResponseEntity.status(failure.getStatusCode()).body(Map.of("message",failure.getReason()));
+        String code = switch (failure.getStatusCode().value()) {
+            case 400 -> "M1_INVALID_REQUEST";
+            case 403 -> "M1_FORBIDDEN";
+            case 404 -> "M1_RESOURCE_NOT_FOUND";
+            case 409 -> "M1_STATE_CONFLICT";
+            default -> "M1_INTERNAL_REQUEST_REJECTED";
+        };
+        Map<String,String> body = new LinkedHashMap<>();
+        body.put("code", code);
+        body.put("message", failure.getReason() == null ? "Seat request rejected" : failure.getReason());
+        return ResponseEntity.status(failure.getStatusCode()).body(body);
     }
 }

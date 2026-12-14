@@ -3,6 +3,7 @@ package edu.campus.approval;
 import edu.campus.contract.ApprovalNotices;
 import edu.campus.identity.AccessRules;
 import edu.campus.notification.Notifications;
+import edu.campus.transport.InternalApiFailure;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
@@ -33,9 +34,16 @@ public class ApprovalRepairNotices implements ApprovalNotices {
         for (UUID id : new LinkedHashSet<>(applicationIds)) {
             // A hold can be committed at M1 before M2 records the final acknowledgement.
             // The immutable snapshot also excludes uses approved after this repair was closed.
-            var use = db.queryForObject("""
+            var uses = db.query("""
                     SELECT applicant,room_name,reference FROM room_application WHERE id=? AND room_id=?
                     """, (r,n) -> new ApprovedUse(r.getString(1), r.getString(2), r.getString(3)), id, roomId);
+            if (uses.isEmpty()) {
+                throw new InternalApiFailure(
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "M2_APPLICATION_MISSING",
+                        "通知关联的教室申请不存在");
+            }
+            var use = uses.getFirst();
             var recipients = new LinkedHashSet<>(managers);
             recipients.add(use.applicant());
             for (String username : recipients) {

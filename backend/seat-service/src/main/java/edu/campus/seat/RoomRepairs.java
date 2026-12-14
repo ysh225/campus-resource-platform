@@ -1,6 +1,7 @@
 package edu.campus.seat;
 
 import edu.campus.audit.AuditLog;
+import edu.campus.contract.SeatAllocations;
 import edu.campus.notification.Notifications;
 
 import java.sql.Timestamp;
@@ -42,6 +43,7 @@ public class RoomRepairs {
 
     @Transactional
     public List<UUID> start(String roomId, UUID ticket, String actor, String reference) {
+        lockTicket(ticket);
         var room = rooms.lockRoom(roomId);
         var now = Timestamp.from(clock.instant());
         if (rooms.cancelled("REPAIR", ticket)) return affectedApplications(ticket);
@@ -102,6 +104,7 @@ public class RoomRepairs {
 
     @Transactional
     public void release(String roomId, UUID ticket, String actor) {
+        lockTicket(ticket);
         rooms.lockRoom(roomId);
         rooms.fence("REPAIR",ticket,roomId);
         var now = clock.instant();
@@ -112,5 +115,37 @@ public class RoomRepairs {
         if (released == 1) {
             audit.record(actor, "ROOM_RELEASED", "REPAIR", ticket.toString(), roomId + " " + now);
         }
+    }
+
+    @Transactional
+    public SeatAllocations.RepairReceipt receipt(String roomId, UUID ticket) {
+        lockTicket(ticket);
+        rooms.lockRoom(roomId);
+        var block = db.query("""
+                SELECT room_id,blocked_at,released_at FROM seat_repair_block WHERE ticket_id=?
+                """, (rs, n) -> new Object[] {
+                    rs.getString("room_id"),
+                    rs.getTimestamp("blocked_at").toInstant(),
+                    rs.getTimestamp("released_at") == null ? null : rs.getTimestamp("released_at").toInstant()
+                }, ticket).stream().findFirst().orElse(null);
+        var applications = block == null
+                ? List.<UUID>of()
+                : db.queryForList("""
+                    SELECT application_id FROM seat_repair_affected_application
+                    WHERE ticket_id=? ORDER BY application_id
+                    """, UUID.class, ticket);
+        return new SeatAllocations.RepairReceipt(
+                ticket,
+                roomId,
+                block == null ? null : (String) block[0],
+                block != null,
+                block == null ? null : (Instant) block[1],
+                block == null ? null : (Instant) block[2],
+                applications,
+                rooms.cancelled("REPAIR", ticket));
+    }
+
+    private void lockTicket(UUID ticket) {
+        db.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> { }, ticket.toString());
     }
 }
