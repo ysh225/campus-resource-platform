@@ -24,7 +24,7 @@ When M1 is unavailable or slow, M3 must record the intent, show a pending state,
 
 ## Driving it with Playwright CLI
 
-Preconditions: isolated smoke stack, known recorded PIDs, fixed demo time, Mailpit, and a test ticket prepared by the feature setup. Fault injection must use only the isolated service PIDs.
+Preconditions: isolated smoke stack, a trusted schema version 2 run manifest, fixed demo time, Mailpit, and a test ticket prepared by the feature setup. Fault injection must use only verified service process identities.
 
 - Snapshot the `tech1` page before the action.
 - Stop the seat PID recorded by the launch manifest; verify `8092` is closed.
@@ -35,7 +35,7 @@ Preconditions: isolated smoke stack, known recorded PIDs, fixed demo time, Mailp
 
 ## Gotchas
 
-- Never stop services by process name or port. Use the recorded PID from the launch manifest.
+- Never stop services by process name or port. Use the verified PID, UTC start time, executable path, and ownership marker from the current launch manifest.
 - Do not confuse a 409 from the internal service with a recoverable outage; the long-pending defect is addressed in the next implementation scope, not silently accepted.
 - A page does not automatically poll pendingAction in the current baseline; record manual refresh versus automatic convergence explicitly.
 - Do not use `campus` for fault injection.

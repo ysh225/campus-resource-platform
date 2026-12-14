@@ -23,22 +23,95 @@ The verified local topology is:
 | isolated Mailpit SMTP / Web | `127.0.0.1:1125` / `8125` |
 | verification Vite | `127.0.0.1:5176` |
 
-The repository's existing smoke stack is already running in the current project environment. To reuse it and launch only a fresh Vite instance:
-
-```powershell
-& ".\.codex\skills\verify-campus-resource-platform\scripts\launch.ps1" -ReuseCurrent
-```
-
-To launch the complete isolated native stack, prepare `.env.local` with `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, an optional `CAMPUS_MAILPIT_EXE`, and a Java 21 `JAVA_HOME`. Build the executable jars once if needed:
+`-ReuseCurrent` is disabled. The helper starts a fresh isolated stack or fails closed. Prepare `.env.local` with `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, an optional `CAMPUS_MAILPIT_EXE`, and a Java 21 `JAVA_HOME`. Build the executable jars once if needed:
 
 ```powershell
 mvn -B -f backend/pom.xml package -DskipTests
-& ".\.codex\skills\verify-campus-resource-platform\scripts\launch.ps1"
+& ".\.codex\skills\verify-campus-resource-platform\scripts\launch.ps1" -AllowDatabaseWrites
 ```
 
-`launch.ps1` does not download software, install npm packages, create databases, or reset data. It refuses to start a new stack on occupied ports. Mailpit at 1125/8125 can be reused, or started with `-StartMailpit` when `CAMPUS_MAILPIT_EXE` is configured. Vite is launched on 5176 so the daily 5173/5175 instances are not disturbed.
+`launch.ps1` does not download software, install npm packages, create databases, or reset data. It refuses to start a new stack on occupied ports or while another launch or cleanup owns the worktree lock. Mailpit at 1125/8125 can be reused, or started with `-StartMailpit` when `CAMPUS_MAILPIT_EXE` is configured. Vite is launched on 5176 so the daily 5173/5175 instances are not disturbed.
 
-The isolated launch requires the `campus_smoke` database and the existing jar artifacts. A successful launch writes a state manifest under the system temporary directory and returns ready only after every service readiness endpoint and the gateway page responds.
+The isolated launch requires the `campus_smoke` database and the existing jar artifacts. A successful launch writes a schema version 2 state manifest under a worktree-specific temporary directory and returns ready only after every service readiness endpoint and the gateway page responds. The manifest records a unique run ID, worktree root, sanitized database target, process identities, and inherited kernel ownership markers. It never stores passwords, tokens, the full environment, or raw command lines.
+
+`-AllowDatabaseWrites` is a per-run authorization. It must be present explicitly for bootstrap and for every fixture prepare or finalize command; no environment variable can grant it.
+
+### Fixture lifecycle
+
+After a successful launch, prepare the M3 E2E fixture:
+
+```powershell
+$state = & ".\.codex\skills\verify-campus-resource-platform\scripts\find-state.ps1"
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-prepare.ps1" `
+  -StatePath $state -AllowDatabaseWrites
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-validate.ps1" `
+  -StatePath $state -CheckHttp
+```
+
+The manifest is `<state>.fixture.json`. It records the exact run ID, sanitized database identity, six disposable accounts, building, room, seats, permissions, and a run ownership token. It never stores a password, Cookie, token, or full environment.
+
+The fixture reuses the local `CAMPUS_DEMO_PASSWORD` only as the test password. Treat that value as a test secret. Do not print it, copy it into Playwright artifacts, or commit it.
+
+If preparation or the caller stops unexpectedly:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-recover.ps1" -StatePath $state
+```
+
+Finalize fixture data before process cleanup:
+
+```powershell
+$runId = (Get-Content "$state.fixture.json" -Raw | ConvertFrom-Json).runId
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-finalize.ps1" `
+  -StatePath $state -AllowDatabaseWrites
+& ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1" -StatePath $state -ExpectedRunId $runId
+```
+
+Finalize fails closed when business rows still reference the owned room or accounts. In that case the manifest and business evidence are retained. The append-only fixture audit record is always retained.
+
+### Business data lifecycle
+
+Business rows created by M3 E2E tests use a separate inventory and deletion authorization. Keep `CAMPUS_BUSINESS_OBSERVATIONS` pointed at the run-specific observation file while tests run:
+
+```powershell
+$env:CAMPUS_BUSINESS_OBSERVATIONS = "$state.business-observations.jsonl"
+```
+
+After the tests, inventory the exact run-owned business rows while the services are still running:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-inventory.ps1" `
+  -StatePath $state
+```
+
+This writes `$state.business.json`. It records exact repair, application, reservation, command, block, notification, and observation identifiers. It never trusts an ID supplied by a test unless the database independently shows it belongs to the Fixture accounts or room.
+
+Stop the services before deleting business data:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1" `
+  -StatePath $state -ExpectedRunId $runId
+```
+
+Process cleanup removes `state.json` but deliberately preserves the Fixture and business manifests. Verify that the stopped-run inventory is still recoverable:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-recover.ps1" `
+  -StatePath $state
+```
+
+Business deletion requires both explicit switches:
+
+```powershell
+& ".\.codex\skills\verify-campus-resource-platform\scripts\fixture-business-finalize.ps1" `
+  -StatePath $state `
+  -AllowDatabaseWrites `
+  -AllowBusinessDataDeletion
+```
+
+The finalizer refuses when the state still exists, a verification port is occupied, another database session is active, inventory changed after the manifest, foreign data references Fixture resources, or the Fixture ownership audit is missing. It deletes only the exact inventoried IDs in one transaction, asserts zero rows afterward, and preserves `audit_event`.
+
+`fixture-finalize.ps1` keeps its conservative behavior. It never deletes business data and does not accept `-AllowBusinessDataDeletion`.
 
 ### Teardown
 
@@ -48,19 +121,19 @@ Use the cleanup script after every run:
 & ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1"
 ```
 
-When launched with `-ReuseCurrent`, cleanup stops only the Vite process started by the launch. When launched as a full isolated stack, cleanup stops only the processes recorded by this skill. Evidence under `docs/m3-current-state-2026-12-10/verification-runs/` is never removed.
+Cleanup takes the worktree lock, rejects unknown state schemas and foreign worktrees, verifies PID, UTC start time, executable path, and run ownership, then stops recorded processes and verified descendants. It removes state only after every owned process is stopped or confirmed exited. Evidence under `docs/m3-current-state-2026-12-10/verification-runs/` is never removed.
 
 ## Doctor
 
 Run this before driving an unfamiliar or uncertain stack:
 
 ```powershell
-& ".\.codex\skills\verify-campus-resource-platform\scripts\doctor.ps1" -ReuseCurrent
+& ".\.codex\skills\verify-campus-resource-platform\scripts\doctor.ps1"
 ```
 
-The doctor checks the repository, `.env.local` key presence, Java/Node/Playwright availability, service readiness, gateway health, Mailpit, frontend proxy configuration, browser URL, and the current Git commit. It prints a JSON report without passwords or tokens. A non-ready report is a valid result; do not weaken checks by substituting a different database or service.
+The doctor checks the repository, `.env.local` key presence, Java/Node/Playwright availability, service readiness, gateway health, Mailpit, frontend proxy configuration, browser URL, current Git commit, and whether the current state manifest is trusted. It prints a JSON report without passwords or tokens. A non-ready report is a valid result; do not weaken checks by substituting a different database or service.
 
-For a full isolated launch, omit `-ReuseCurrent`. Doctor does not start, stop, migrate, or modify anything.
+Doctor does not start, stop, migrate, or modify anything.
 
 ## Drive
 
@@ -132,15 +205,43 @@ Run:
 & ".\.codex\skills\verify-campus-resource-platform\scripts\cleanup.ps1"
 ```
 
-Cleanup never kills processes by name. It verifies the recorded PID and start time, stops only processes started by `launch.ps1`, closes this run's named Playwright sessions with `close`, removes the temporary state manifest, and leaves the evidence directory intact. It does not remove test rooms or audit rows from `campus_smoke`; those are append-only evidence unless a separate reviewed database reset is explicitly requested.
+Cleanup never kills processes by name or listening port. It verifies the recorded PID, UTC start time, executable path, worktree root, run ID, and ownership flag. It stops only processes and verified descendants started by `launch.ps1`, closes this run's named Playwright sessions with `close`, removes the temporary state manifest only after process cleanup succeeds, and leaves the evidence directory intact. It does not remove test rooms or audit rows from `campus_smoke`; those are append-only evidence unless a separate reviewed database reset is explicitly requested.
+
+Finalize the fixture before cleanup so this run's accounts, grants, building, room, seats, sessions, and outbox rows are removed through the guarded ownership path. Audit records remain.
 
 ## Helpers
 
 - `scripts/launch.ps1` launches the verification frontend and, when requested, the isolated native services.
+- `scripts/find-state.ps1` prints the current worktree's default verification State path after checking it exists.
 - `scripts/doctor.ps1` performs read-only readiness and tool checks.
-- `scripts/cleanup.ps1` stops only recorded processes.
+- `scripts/cleanup.ps1` validates the current worktree run and stops only recorded processes and verified descendants.
+- `scripts/run-state.ps1` defines the version 2 run manifest, atomic save, worktree lock, and process-tree verification.
+- `scripts/process-ownership.ps1` provides suspended process creation and startup-only Job Object protection.
 - `scripts/new-evidence.ps1` creates the evidence layout and metadata.
 - `scripts/gateway.js` preserves the browser-facing `/api` paths to the four services.
-- `scripts/prepare-room.py` creates one isolated smoke room and seat; it never prints credentials.
+- `scripts/fixture-prepare.ps1`, `fixture-validate.ps1`, `fixture-recover.ps1`, and `fixture-finalize.ps1` own the guarded database fixture lifecycle.
+- `scripts/fixtures.ps1` is the single database write boundary for fixture lifecycle operations.
+- `scripts/fixture-http-probe.py` performs no browser login; it validates fixture accounts, grants, and room visibility through the Vite proxy.
+- `scripts/fixture-business-inventory.ps1` discovers and records exact run-owned business IDs.
+- `scripts/fixture-business-recover.ps1` verifies a stopped run's business inventory without changing data.
+- `scripts/fixture-business-finalize.ps1` performs explicitly authorized transactional business cleanup and Fixture cleanup.
+- `scripts/prepare-room.py` is a legacy helper and must not be used as a fixture entry point.
 
 The helpers deliberately use `JAVA_HOME`, `CAMPUS_PSQL`, `npm.cmd`, `node`, `python`, `psql`, `playwright-cli.cmd`, `CAMPUS_SMOKE_DB_*`, `CAMPUS_DEMO_PASSWORD`, and `CAMPUS_MAILPIT_EXE` from the environment or the repository's ignored `.env.local`. They do not contain a personal checkout path or fixed process IDs.
+
+## Linux CI
+
+GitHub Actions reuses `compose.yaml` with a unique `campus-e2e-<run-id>-<attempt>` project. It does not load `.env.local` and does not use the Windows Job Object, Ownership Event, Handoff, or PowerShell Fixture scripts.
+
+The browser path is:
+
+```text
+Chromium -> http://127.0.0.1:5176
+  -> compose web container (production Vite build served by Nginx)
+  -> platform / seat / approval / repair
+  -> run-scoped campus PostgreSQL container
+```
+
+`deploy/ci-fixture.py` verifies the Compose project label, database container health, `current_database()`, `current_user()`, and Flyway history before creating eight run-specific accounts, one building, one room, two seats, grants, and the Fixture audit. Its manifest uses the CI-only `db:5432/campus` target and is accepted by `fixture.ts` only when `CI=true`.
+
+CI runs all 14 formal Playwright tests with one worker and zero retries. A successful run verifies the Fixture inventory and every business observation against the run accounts/room. Success, failure, and cancellation all execute `docker compose down -v --remove-orphans`; cleanup then asserts no containers remain with this project's Compose label. No global Docker prune is used.

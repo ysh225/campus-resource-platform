@@ -4,7 +4,7 @@ This map is the maintained source for user-visible verification of the current M
 
 ## Baseline preconditions
 
-- Launch through `scripts/launch.ps1`; reuse the existing smoke stack with `-ReuseCurrent` or start a complete isolated stack.
+- Launch a complete isolated stack through `scripts/launch.ps1`. `-ReuseCurrent` is disabled.
 - Use `campus_smoke` only. The daily `campus` database is never a verification target.
 - Use Vite at `127.0.0.1:5176`, the gateway at `127.0.0.1:18171`, and Mailpit at `127.0.0.1:8125`.
 - Use Playwright CLI with Chromium and named role sessions.
