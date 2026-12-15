@@ -1,0 +1,8 @@
+[Unit]
+Description=Check the campus certificate for renewal every 6 hours
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:20:00
+RandomizedDelaySec=600
+Persistent=true
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Renew campus HTTPS certificate
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/opt/campus/acme/bin/certbot renew -q

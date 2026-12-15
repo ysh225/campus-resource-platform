@@ -25,6 +25,8 @@ docker compose up --build --wait
 
 ## 服务部署与诊断
 
+线上交付使用[发布与回滚手册](deploy/online/README.md)。按 Git 提交打包，在独立测试环境验收同一份产物，再按批准的提交号发布。生产首次初始化的账号密码由主机注入，后续升级保留账号和授权。公网入口提供 `/health` 和 `/version.json`，分别用于检查服务状态和核对发布版本。
+
 | Compose 服务 | 运行职责 | 网关入口 |
 | --- | --- | --- |
 | `seat` | M1 座位目录、个人预约和占用裁决 | `/api/seats`、`/api/reservations`、`/api/manage/*` 等 |

@@ -5,6 +5,9 @@
 *.key
 *.pem
 *.p12
+service.env
+initial-password
+*.dump
 
 # Editor and operating system
 .DS_Store

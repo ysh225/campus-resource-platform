@@ -1,0 +1,34 @@
+limit_req_zone $binary_remote_addr zone=campus_login:2m rate=30r/m;
+server {
+    listen 80 default_server;
+    server_name __PUBLIC_IP__;
+    location ^~ /.well-known/acme-challenge/ { root /usr/share/nginx/html; }
+    location / { return 308 https://__PUBLIC_IP__$request_uri; }
+}
+server {
+    listen 443 ssl default_server;
+    server_name __PUBLIC_IP__;
+    ssl_certificate /etc/letsencrypt/live/__PUBLIC_IP__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__PUBLIC_IP__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy same-origin always;
+    add_header X-Frame-Options DENY always;
+    proxy_set_header Host __PUBLIC_IP__;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    location = /api/login {
+        limit_req zone=campus_login burst=20 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:18180;
+    }
+    location ^~ /internal/ { return 404; }
+    location ^~ /actuator/ { return 404; }
+    location = /version.json {
+        alias /var/www/campus/version.json;
+        default_type application/json;
+        expires -1;
+    }
+    location / { proxy_pass http://127.0.0.1:18180; }
+}

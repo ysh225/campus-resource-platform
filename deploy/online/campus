@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Install beside runtime.yaml under /opt/campus/ops. State belongs to the host.
+set -euo pipefail
+umask 077
+base=$(cd "$(dirname "$0")/.." && pwd)
+public=${CAMPUS_VERSION_DIR:-/var/www/campus}
+envname=${1:?Choose test or prod}
+mode=${2:?Choose verify, publish, status or rollback}
+case "$envname" in
+  test) port=18190; mailport=18192 ;;
+  prod) port=18180; mailport=18182 ;;
+  *) exit 2 ;;
+esac
+state="$base/shared/$envname"
+mkdir -p "$state" "$base/backups"
+exec 9>"$base/deployment.lock"
+flock -w 600 9
+sha=${3:-$(cat "$state/current")}
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || exit 2
+release="$base/releases/$sha"
+cd "$release"
+export RELEASE_SHA="$sha"
+# Pin Compose to the host configuration for the selected environment.
+for name in ${!CAMPUS_@}; do unset "$name"; done
+if [[ ! -s "$state/service.env" ]]; then
+  [[ ! -e "$state/current" && ( "$mode" == verify || "$mode" == publish ) ]]
+  {
+    echo "CAMPUS_DB_PASSWORD=$(openssl rand -hex 28)"
+    echo "CAMPUS_WEB_PORT=$port"
+    echo "CAMPUS_MAILBOX_PORT=$mailport"
+    if [[ $envname == test ]]; then
+      echo CAMPUS_PROFILE=local
+      echo CAMPUS_DEMO_INSTANT=2026-12-07T01:00:00Z
+      echo "CAMPUS_DEMO_PASSWORD=$(openssl rand -hex 18)"
+    else
+      echo CAMPUS_PROFILE=prod
+    fi
+  } > "$state/service.env.next"
+  mv "$state/service.env.next" "$state/service.env"
+fi
+
+dc() {
+  docker compose --env-file "$state/service.env" --project-directory "$release" \
+    -p "campus-$envname" -f "$release/compose.yaml" -f "$base/ops/runtime.yaml" "$@"
+}
+probe() {
+  local service actual
+  curl -fsS --retry 5 --retry-all-errors --max-time 8 "http://127.0.0.1:$port/health" | grep -q '"UP"'
+  curl -fsS --max-time 8 "http://127.0.0.1:$port/" | grep -q 'id="app"'
+  for service in platform seat approval repair web; do
+    actual=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(dc ps -q "$service")")
+    [[ "$actual" == "$sha" ]] || { echo "Unexpected revision for $service" >&2; return 1; }
+  done
+}
+backup() {
+  local name="$base/backups/$envname-$(date -u +%Y%m%dT%H%M%SZ)-$1.dump"
+  dc exec -T db pg_dump -Fc -U campus campus > "$name.tmp"
+  dc exec -T db pg_restore -l < "$name.tmp" >/dev/null
+  mv "$name.tmp" "$name"
+}
+seed_production() {
+  # Only the bootstrap container uses the seed profile. Retrying reuses the same input.
+  [[ -s "$state/initial-password" ]] || { echo "Supply $state/initial-password" >&2; return 1; }
+  if [[ ! -f "$state/seed-in-progress" ]]; then
+    [[ "$(dc exec -T db psql -U campus -d campus -Atc "SELECT to_regclass('identity_account') IS NULL")" == t ]] ||
+      { echo 'Existing database: verify its origin before adopting it.' >&2; return 1; }
+    touch "$state/seed-in-progress"
+  fi
+  local initial
+  initial=$(cat "$state/initial-password")
+  [[ "$initial" =~ [^[:space:]] && "$initial" != *$'\n'* ]] || return 1
+  CAMPUS_DEMO_PASSWORD="$initial" dc run --rm -T --no-deps \
+    -e SPRING_PROFILES_ACTIVE=local -e CAMPUS_DEMO_PASSWORD migrate
+  touch "$state/seeded"
+  rm -f "$state/seed-in-progress" "$state/initial-password"
+}
+verify_test() {
+  if [[ ! -e "$state/signed-in" ]]; then
+    python3 -B scripts/smoke.py
+    touch "$state/signed-in"
+  fi
+  for flow in operations approvals repairs; do python3 -B "scripts/smoke-$flow.py"; done
+}
+record_release() {
+  if [[ -s "$state/current" && $(cat "$state/current") != "$sha" ]]; then
+    cp "$state/current" "$state/previous"
+  fi
+  echo "$sha" > "$state/current.next"
+  mv "$state/current.next" "$state/current"
+  date -u "+%FT%TZ $mode $sha" >> "$state/history"
+  if [[ $envname == prod ]]; then
+    install -m 644 version.json "$public/version.next"
+    mv "$public/version.next" "$public/version.json"
+  fi
+}
+
+if [[ $mode == status ]]; then
+  dc ps --format '{{.Service}} {{.State}} {{.Health}}'
+  probe
+  cat "$state/current"
+  exit 0
+fi
+case "$envname/$mode" in
+  test/verify|test/rollback) ;;
+  prod/publish|prod/rollback)
+    [[ "${4:-}" == "--approve-$sha" ]] || { echo "Explicit approval required for $sha" >&2; exit 1; }
+    mkdir -p "$public"
+    chmod 755 "$public"
+    ;;
+  *) exit 2 ;;
+esac
+python3 -c 'import json,sys; sys.exit(json.load(open("version.json"))["commit"] != sys.argv[1])' "$sha"
+passed="$base/shared/test/$sha.passed"
+if [[ "$mode" == rollback ]]; then
+  [[ -s "$state/current" && "$sha" == "$(cat "$state/previous")" ]]
+  # The first deployment predates the manifest. Only a recorded rollback may use it.
+  if [[ -f SHA256SUMS ]]; then sha256sum -c SHA256SUMS >/dev/null; fi
+  backup before-rollback
+else
+  sha256sum -c SHA256SUMS >/dev/null
+  digest=$(sha256sum SHA256SUMS "$base/ops/runtime.yaml" | sha256sum | cut -d' ' -f1)
+  if [[ $envname == prod ]]; then
+    [[ -s "$passed" && "$(cat "$passed")" == "$digest" ]] ||
+      { echo "Verify this exact release in test before publishing" >&2; exit 1; }
+  else
+    rm -f "$passed"
+  fi
+  dc up --no-build --wait db mail
+  if [[ -s "$state/current" ]]; then backup before-update; fi
+  if [[ $envname == prod && ! -f "$state/seeded" ]]; then seed_production; fi
+  dc run --rm -T --no-deps migrate
+  dc run --rm -T --no-deps provision
+fi
+# Restore the active binaries if the new services fail readiness or acceptance.
+restore_active() {
+  local failed=$?
+  trap - EXIT
+  if [[ $failed != 0 && -s "$state/current" ]]; then
+    sha=$(cat "$state/current")
+    echo "Restoring $sha after failed deployment" >&2
+    export RELEASE_SHA="$sha"
+    release="$base/releases/$sha"
+    cd "$release"
+    dc up --no-build --no-deps --wait --wait-timeout 240 platform seat approval repair web
+    probe
+  fi
+  exit "$failed"
+}
+trap restore_active EXIT
+dc up --no-build --no-deps --wait --wait-timeout 240 platform seat approval repair web
+probe
+if [[ $envname == test ]]; then
+  CAMPUS_DEMO_PASSWORD=$(sed -n 's/^CAMPUS_DEMO_PASSWORD=//p' "$state/service.env")
+  export CAMPUS_DEMO_PASSWORD CAMPUS_WEB_PORT="$port" CAMPUS_MAILBOX_PORT="$mailport"
+  [[ -n "$CAMPUS_DEMO_PASSWORD" ]]
+  if [[ $mode == verify ]]; then verify_test; fi
+  PYTHONPATH="$release/scripts" python3 -B "$base/ops/verify-history.py"
+fi
+trap - EXIT
+record_release
+if [[ $mode == verify ]]; then echo "$digest" > "$passed"; fi
+if [[ $mode == publish ]]; then backup deployed; fi

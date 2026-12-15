@@ -11,12 +11,12 @@
 | M1-01、M1-02、D-01 | 空间与座位维护、开放日、院系隔离、整点预约、在线时长上限、按范围授权及即时撤销 | `SeatServiceTest`、`ScopedAccessTests`、`scripts/smoke-operations.py` |
 | M1-03 至 M1-06 | 教室日码、签到窗口、分段提醒、超时释放与一次违约、历史复用和运营统计 | `SeatServiceTest`、`scripts/smoke.py`、学生和运营页面 |
 | D-02、D-03（座位与公共管理） | 邮件出箱与重试、变更与审计同事务、按业务资源查询 | `MailDeliveryTest`、`AuditLogTest`、测试邮箱与审计页面 |
-| REL-01 至 REL-03（阶段交付） | 持续构建、整栈检查、共享测试部署入口、版本化迁移 | `.github/workflows/check.yml`、`scripts/deploy-test.py` |
+| REL-01 至 REL-03（阶段交付） | 持续构建、整栈检查、版本化迁移、测试验收、审批发布、版本核对与回滚 | `.github/workflows/check.yml`、`scripts/deploy-test.py`、[线上发布与验收](../deploy/online/README.md) |
 | M2-01 至 M2-03、INT-01（整室与座位） | 提交与追踪、两级审批、驳回与超时撤销、按申请来源占用，以及终审与个人预约并发互斥 | `ApplicationWorkflowTests`、`RoomOccupancyTest`、`scripts/smoke-approvals.py` |
 | M3-01 至 M3-03、D-02、D-03（物业） | 故障上报、按教室派单与改派、开工、两类时限升级、返修及报修人评分验收 | `RepairOrderTests`、物业报修页面和测试邮箱 |
 | INT-01 至 INT-03（维修联动） | 多笔工单独立封锁和解除，个人预约按签到和截止状态处理，保留整室批准，按座位、日期与单号追溯来源 | `RoomRepairsTest`、`SeatSourceTest`、`ApprovalRepairNoticesTest`、`scripts/smoke-repairs.py` |
 
-生产审批发布与回滚演练列入第五阶段。
+首个上线版本为 `v1.0.0`。测试环境已完成跨版本回退和恢复演练。共享测试服务器的自动触发依赖自托管运行器及仓库变量，合并前强制检查依赖仓库分支保护配置。
 
 ## 角色与资源边界
 
