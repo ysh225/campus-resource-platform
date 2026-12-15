@@ -41,7 +41,6 @@ watch([() => props.rooms, selected], () => {
         <option v-for="room in visible" :key="room.id" :value="room.id">{{ room.name }} · {{ roomAddress(room) }}</option>
       </select>
     </label>
-    <RoomPagination :page="page" :count="count" :disabled="disabled" @update:page="choosePage" />
     <fieldset v-if="inline && visible.length" class="room-options" :disabled="disabled">
       <legend>{{ label }}</legend>
       <div class="room-cards">
@@ -54,13 +53,14 @@ watch([() => props.rooms, selected], () => {
         </label>
       </div>
     </fieldset>
+    <RoomPagination :page="page" :count="count" :disabled="disabled" @update:page="choosePage" />
   </div>
 </template>
 <style scoped>
-.inline-picker { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+.inline-picker { grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .inline-picker .building-field { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
 .inline-picker .building-field :deep(select) { width: 180px; }
-.room-options { flex: 1 0 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.room-options { min-width: 0; margin: 0; padding: 0; border: 0; }
 .room-options legend { padding: 0; font-size: .89rem; font-weight: 650; margin-bottom: 8px; }
 .room-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .room-card {
@@ -78,7 +78,6 @@ watch([() => props.rooms, selected], () => {
   .room-card { padding: 10px 12px; }
 }
 @media (max-width: 550px) {
-  .inline-picker .building-field, .inline-picker .room-pages { width: 100%; }
   .inline-picker .building-field :deep(select) { flex: 1; }
 }
 </style>
