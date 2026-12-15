@@ -4,7 +4,7 @@ import { compareRooms, roomAddress, ROOMS_PER_PAGE, useRoomPages, type RoomOptio
 import BuildingFilter from './BuildingFilter.vue'
 import RoomPagination from './RoomPagination.vue'
 
-const props = defineProps<{ rooms: readonly RoomOption[]; label: string; disabled?: boolean }>()
+const props = defineProps<{ rooms: readonly RoomOption[]; label: string; disabled?: boolean; inline?: boolean }>()
 const selected = defineModel<string>({ required: true })
 const building = ref<string | null>('')
 const listed = computed(() => props.rooms.filter(room => building.value === '' || room.building === building.value).sort(compareRooms))
@@ -33,14 +33,52 @@ watch([() => props.rooms, selected], () => {
 }, { immediate: true })
 </script>
 <template>
-  <div class="room-picker">
-    <BuildingFilter :model-value="building" :rooms="rooms" :disabled="disabled" @update:model-value="filterBuilding" />
-    <label>{{ label }}
+  <div class="room-picker" :class="{ 'inline-picker': inline }">
+    <BuildingFilter class="building-field" :model-value="building" :rooms="rooms" :disabled="disabled" @update:model-value="filterBuilding" />
+    <label v-if="!inline">{{ label }}
       <select v-model="selected" :disabled="disabled || !visible.length" required>
         <option v-if="!visible.length" value="">暂无教室</option>
         <option v-for="room in visible" :key="room.id" :value="room.id">{{ room.name }} · {{ roomAddress(room) }}</option>
       </select>
     </label>
     <RoomPagination :page="page" :count="count" :disabled="disabled" @update:page="choosePage" />
+    <fieldset v-if="inline && visible.length" class="room-options" :disabled="disabled">
+      <legend>{{ label }}</legend>
+      <div class="room-cards">
+        <label v-for="room in visible" :key="room.id" class="room-card" :class="{ selected: selected === room.id }">
+          <input v-model="selected" type="radio" name="roomId" :value="room.id" required />
+          <span>
+            <strong>{{ room.name }}</strong>
+            <span class="room-address">{{ roomAddress(room) }}</span>
+          </span>
+        </label>
+      </div>
+    </fieldset>
   </div>
 </template>
+<style scoped>
+.inline-picker { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+.inline-picker .building-field { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.inline-picker .building-field :deep(select) { width: 180px; }
+.room-options { flex: 1 0 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.room-options legend { padding: 0; font-size: .89rem; font-weight: 650; margin-bottom: 8px; }
+.room-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.room-card {
+  grid-template-columns: auto 1fr; align-items: center; gap: 12px; padding: 14px 16px;
+  border: 1px solid var(--line); border-radius: 9px; cursor: pointer; overflow-wrap: anywhere;
+}
+.room-card strong { font-size: 1rem; }
+.room-card .room-address { display: block; font-weight: 400; }
+.room-card input { width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; accent-color: var(--green); cursor: inherit; }
+.room-options:enabled .room-card:hover { border-color: var(--green); }
+.room-card.selected { background: #eaf4ec; border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); color: var(--green); }
+.room-options:disabled .room-card { opacity: .65; cursor: default; }
+@media (max-width: 740px) {
+  .room-cards { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .room-card { padding: 10px 12px; }
+}
+@media (max-width: 550px) {
+  .inline-picker .building-field, .inline-picker .room-pages { width: 100%; }
+  .inline-picker .building-field :deep(select) { flex: 1; }
+}
+</style>

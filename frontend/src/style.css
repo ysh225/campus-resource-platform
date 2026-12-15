@@ -29,6 +29,12 @@ h3 { font-size: 1rem; line-height: 1.5; }
 .tabs button { border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted); padding: 20px 0 15px; }
 .tabs button[aria-current="page"] { border-bottom-color: var(--green); color: var(--green); font-weight: 700; }
 .page-title { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin: 36px 0 24px; }
+.reservation-title { justify-content: flex-start; gap: clamp(12px, 2vw, 24px); }
+.reservation-modes { display: inline-flex; border: 1px solid var(--line); background: white; padding: 4px; border-radius: 12px; }
+.reservation-modes button { padding: 9px clamp(10px, 2vw, 20px); border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: .94rem; font-weight: 600; }
+.reservation-modes button:hover { background: #ecf3eb; color: var(--green); }
+.reservation-modes button[aria-pressed="true"] { background: var(--green); color: white; }
+.filter-panel .clock { margin-top: 6px; }
 .clock, .muted, .section-head > span, .summary span { color: var(--muted); font-size: .89rem; }
 .panel, .login-card { background: #fff; border: 1px solid var(--line); border-radius: 15px; }
 .workspace { display: grid; grid-template-columns: minmax(230px, .68fr) minmax(0, 1.85fr); gap: 20px; align-items: start; }

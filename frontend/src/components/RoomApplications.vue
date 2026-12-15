@@ -188,10 +188,8 @@ onMounted(() => {
 })
 </script>
 <template>
-  <div class="page-title"><h1>整教室预约</h1></div>
-  <form v-if="canApply" class="panel editor" @submit.prevent="submit">
-    <h2>用室申请</h2>
-    <RoomPicker v-model="roomId" :rooms="rooms" label="申请教室" :disabled="working" />
+  <form v-if="canApply" class="panel editor" aria-label="用室申请" @submit.prevent="submit">
+    <RoomPicker v-model="roomId" :rooms="rooms" label="申请教室" :disabled="working" inline />
     <div class="form-grid">
       <label>使用日期<input v-model="date" type="date" :min="today" required /></label>
       <label

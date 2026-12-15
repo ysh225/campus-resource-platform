@@ -14,15 +14,19 @@ import RoomApplications from './components/RoomApplications.vue'
 import RepairDesk from './components/RepairDesk.vue'
 
 const user = ref<User | null>(null)
+const canBookSeat = computed(() => user.value?.permissions.includes('SEAT_BOOK'))
+const canUseRooms = computed(() => user.value?.permissions.some(
+  p => p === 'ROOM_APPLY' || p === 'DEPT_APPROVE' || p === 'VENUE_APPROVE'
+))
+const roomMode = ref(false)
 const tabs = computed(() => {
   const permissions=user.value?.permissions??[]
   return [
-    {id:'seats',label:'座位预约',allow:permissions.includes('SEAT_BOOK')},
-    {id:'bookings',label:'我的预约',allow:permissions.includes('SEAT_BOOK')},
+    {id:'reserve',label:'预约',allow:canBookSeat.value || canUseRooms.value},
+    {id:'bookings',label:'我的预约',allow:canBookSeat.value},
     {id:'display',label:'教室签到码',allow:permissions.includes('ROOM_MANAGE')},
     {id:'catalog',label:'教室与座位',allow:permissions.includes('ROOM_MANAGE')},
     {id:'operations',label:'预约运营',allow:permissions.includes('OPERATIONS_READ') || permissions.includes('SETTINGS_MANAGE')},
-    {id:'applications',label:'整教室预约',allow:['ROOM_APPLY','DEPT_APPROVE','VENUE_APPROVE'].some(p=>permissions.includes(p))},
     {id:'roles',label:'角色授权',allow:permissions.includes('AUTH_MANAGE')},
     {id:'audit',label:'操作审计',allow:permissions.includes('AUDIT_READ')},
     {id:'repairs',label:'物业报修',allow:true},
@@ -36,9 +40,8 @@ const notice = ref('')
 const leaving = ref(false)
 function setUser(value: User | null) {
   user.value = value
-  notice.value = ''
   sessionMessage.value = ''
-  tab.value = tabs.value[0]?.id || ''
+  navigate(tabs.value[0]?.id || '')
 }
 async function restore() {
   loading.value = true
@@ -64,6 +67,7 @@ function booked() {
   notice.value = '预约成功'
 }
 function navigate(to: string) {
+  if (to === 'reserve' && tab.value !== to) roomMode.value = !canBookSeat.value
   tab.value = to
   notice.value = ''
 }
@@ -85,11 +89,25 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
     </nav>
     <p v-if="notice" class="feedback" role="status">{{ notice }}</p>
     <RoomDisplay v-if="tab==='display'" />
-    <SeatSearch v-else-if="tab==='seats'" @booked="booked" />
+    <template v-else-if="tab==='reserve'">
+      <div class="page-title reservation-title">
+        <template v-if="canBookSeat && canUseRooms">
+          <h1>预约</h1>
+          <div class="reservation-modes" role="group" aria-label="预约类型">
+            <button :aria-pressed="!roomMode" @click="roomMode = false">座位预约</button>
+            <button :aria-pressed="roomMode" @click="roomMode = true">教室预约</button>
+          </div>
+        </template>
+        <h1 v-else>{{ roomMode ? '教室预约' : '座位预约' }}</h1>
+      </div>
+      <KeepAlive include="RoomApplications">
+        <RoomApplications v-if="roomMode" :user="user" />
+        <SeatSearch v-else @booked="booked" />
+      </KeepAlive>
+    </template>
     <BookingHistory v-else-if="tab==='bookings'" />
     <CatalogManager v-else-if="tab==='catalog'" />
     <OperationsView v-else-if="tab==='operations'" :stats="user.permissions.includes('OPERATIONS_READ')" :settings="user.permissions.includes('SETTINGS_MANAGE')" />
-    <RoomApplications v-else-if="tab==='applications'" :user="user" />
     <AccessManager v-else-if="tab==='roles'" />
     <AuditView v-else-if="tab==='audit'" />
     <RepairDesk v-else-if="tab==='repairs'" :user="user" />

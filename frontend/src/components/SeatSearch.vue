@@ -95,12 +95,12 @@ async function reserve() {
 onMounted(prepare)
 </script>
 <template>
-  <div class="page-title"><h1>座位预约</h1><span v-if="campus?.fixed" class="clock">演示时间　{{ campus.date }} {{ hourLabel(campus.hour).slice(0,3) }}{{ String(campus.minute).padStart(2, '0') }}</span></div>
   <div v-if="setupError" class="panel state" role="alert">{{ setupError }} <button class="quiet" @click="prepare">重试</button></div>
   <p v-else-if="!campus" role="status" class="state panel">正在读取教室…</p>
   <div v-else class="workspace">
     <aside class="panel filter-panel">
       <h2>筛选条件</h2>
+      <p v-if="campus.fixed" class="clock">演示时间　{{ campus.date }} {{ hourLabel(campus.hour).slice(0,3) }}{{ String(campus.minute).padStart(2, '0') }}</p>
       <fieldset class="filters" :disabled="saving">
         <label>日期<input v-model="date" type="date" :min="campus.date" required /></label>
         <div class="pair">

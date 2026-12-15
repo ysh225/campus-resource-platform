@@ -29,21 +29,17 @@ export interface SanitizedDiagnostics {
 
 export function expectedTabsForPermissions(permissions: readonly string[]): string[] {
   const allowed: string[] = []
+  if (['SEAT_BOOK', 'ROOM_APPLY', 'DEPT_APPROVE', 'VENUE_APPROVE'].some(p => permissions.includes(p))) {
+    allowed.push('预约')
+  }
   if (permissions.includes('SEAT_BOOK')) {
-    allowed.push('座位预约', '我的预约')
+    allowed.push('我的预约')
   }
   if (permissions.includes('ROOM_MANAGE')) {
     allowed.push('教室签到码', '教室与座位')
   }
   if (permissions.includes('OPERATIONS_READ') || permissions.includes('SETTINGS_MANAGE')) {
     allowed.push('预约运营')
-  }
-  if (
-    permissions.includes('ROOM_APPLY') ||
-    permissions.includes('DEPT_APPROVE') ||
-    permissions.includes('VENUE_APPROVE')
-  ) {
-    allowed.push('整教室预约')
   }
   if (permissions.includes('AUTH_MANAGE')) {
     allowed.push('角色授权')
