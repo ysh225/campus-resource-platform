@@ -58,7 +58,8 @@ public class ApplicationWorkflow {
             boolean canReview,
             List<Step> steps) {}
 
-    record RoomChoice(String id, String name, String building, Integer floor, String roomNumber) {}
+    record RoomChoice(String id, String name, String building, Integer floor, String roomNumber,
+                      int openHour, int closeHour, List<Integer> weekdays) {}
 
     private record Row(
             UUID id,
@@ -127,7 +128,8 @@ public class ApplicationWorkflow {
         return rooms.catalog().stream()
                 .filter(room -> room.enabled() && canApply(rights, actor.department(), room))
                 .map(room -> new RoomChoice(
-                        room.id(), room.name(), room.building(), room.floor(), room.roomNumber()))
+                        room.id(), room.name(), room.building(), room.floor(), room.roomNumber(),
+                        room.openHour(), room.closeHour(), room.weekdays()))
                 .toList();
     }
 
@@ -185,6 +187,11 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'DEPT_PENDING')
                 Timestamp.from(deadline));
         event(id, "SUBMITTED", user, now, "");
         return view(row(id, false), false, room);
+    }
+
+    List<View> mine(String user) {
+        return db.query("SELECT * FROM room_application WHERE applicant=? ORDER BY starts_at DESC,id",
+                this::map, user).stream().map(row -> view(row, false, null)).toList();
     }
 
     List<View> list(String user) {

@@ -24,8 +24,8 @@ class RoomApplications {
     }
 
     @GetMapping
-    List<ApplicationWorkflow.View> list(Principal actor) {
-        return flow.list(actor.getName());
+    List<ApplicationWorkflow.View> list(Principal actor, @RequestParam(defaultValue = "false") boolean mine) {
+        return mine ? flow.mine(actor.getName()) : flow.list(actor.getName());
     }
 
     @PostMapping

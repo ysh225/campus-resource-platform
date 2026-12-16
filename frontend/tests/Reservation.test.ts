@@ -15,13 +15,13 @@ afterEach(() => vi.clearAllMocks())
 
 const rooms = [1, 2, 3, 4].map(n => ({
   id: 'room-' + n, name: '自习室' + n, building: n === 4 ? '图书馆' : '教学楼A',
-  floor: 2, roomNumber: '20' + n,
+  openHour: 8, closeHour: 22, weekdays: [1,2,3,4,5,6,7], floor: 2, roomNumber: '20' + n,
 }))
 
 async function openWorkbench(...permissions: string[]) {
   vi.mocked(request).mockImplementation(async path => {
     if (path === '/me') return { username: 'test', permissions }
-    if (path === '/rooms/time') return { date: '2026-12-07', hour: 9, maxHours: 4 }
+    if (path === '/rooms/time') return { date: '2026-12-07', hour: 9, maxHours: 4, fixed: true, now: '2026-12-07T01:00:00Z' }
     if (path === '/room-applications/rooms' || path === '/rooms') return rooms
     return []
   })
@@ -79,4 +79,54 @@ it('keeps seat-only and unrelated permissions separate', async () => {
   expect(seats.find('.reservation-modes').exists()).toBe(false)
   const repairs = await openWorkbench('REPAIR_DISPATCH')
   expect(repairs.get('.tabs').text()).toBe('物业报修')
+})
+
+it('limits both selectors to future hours, closed weekdays and closing time', async () => {
+  const app = await openWorkbench('ROOM_APPLY')
+  const date = app.get('input[type=date]')
+  await date.setValue('2026-12-07')
+  const [start, end] = app.findAll('.form-grid select')
+  expect(start.findAll('option').map(o => o.text())).toEqual(
+    Array.from({length: 12}, (_, i) => (i + 10) + ':00'))
+  await start.setValue('21')
+  expect(end.findAll('option').map(o => o.text())).toEqual(['22:00'])
+  expect(app.text()).toContain('08:00–22:00')
+  await date.setValue('2026-12-06')
+  expect(start.attributes('disabled')).toBeDefined()
+  expect(end.attributes('disabled')).toBeDefined()
+  expect(app.get('form .primary').attributes('disabled')).toBeDefined()
+})
+
+it('honours each room’s own weekdays and hours including midnight closing', async () => {
+  const { openingHours, followingOpenDate } = await import('../src/components/application')
+  const room = {...rooms[0], weekdays: [2], openHour: 20, closeHour: 24}
+  const instant = Date.parse('2026-12-08T21:40:00+08:00')
+  expect(openingHours(room, '2026-12-07', instant)).toEqual([])
+  expect(openingHours(room, '2026-12-08', instant)).toEqual([22,23])
+  expect(openingHours(room, '2026-12-08', instant + 2 * 3600000)).toEqual([])
+  expect(openingHours(room, '2026-12-09', instant)).toEqual([])
+  expect(followingOpenDate(room, '2026-12-08')).toBe('2026-12-15')
+})
+
+it('merges only personal room requests with seat reservations and separates filters', async () => {
+  const app = await openWorkbench('SEAT_BOOK', 'ROOM_APPLY', 'DEPT_APPROVE')
+  const common = { date: '2026-12-08', startHour: 10, endHour: 11, roomName: '阅览室' }
+  const application = {...common, id:'room', applicant:'test', purpose:'小组汇报', status:'DEPT_PENDING', steps:[]}
+  vi.mocked(request).mockImplementation(async path => {
+    if (path === '/room-applications?mine=true') return [application, {...application, applicant: 'other', purpose: '审批队列'}]
+    if (path === '/reservations') return [{...common, id:'seat', seatId:'s', seatLabel:'A1', status:'MISSED'}]
+    if (path === '/rooms/time') return {now:'2026-12-07T01:00:00Z', fixed:true}
+    return []
+  })
+  await app.findAll('.tabs button')[1].trigger('click')
+  await flushPromises()
+  expect(app.findAll('.record-card')).toHaveLength(2)
+  expect(app.text()).toContain('待院系初审')
+  expect(app.text()).not.toContain('审批队列')
+  await app.get('.toolbar select').setValue('rooms')
+  expect(app.text()).toContain('小组汇报')
+  expect(app.text()).not.toContain('再次预约该座位')
+  await app.get('.toolbar select').setValue('missed')
+  expect(app.text()).toContain('未签到违约')
+  expect(app.text()).not.toContain('小组汇报')
 })

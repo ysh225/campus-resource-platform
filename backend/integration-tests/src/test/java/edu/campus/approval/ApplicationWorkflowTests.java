@@ -6,6 +6,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -149,6 +150,22 @@ class ApplicationWorkflowTests {
                 .andReturn()
                 .getResponse()
                 .getStatus();
+    }
+
+    @Test
+    void openingScheduleAndPersonalHistoryAreScopedToTheCaller() throws Exception {
+        var choice = flow.choices(student).stream().filter(r -> r.id().equals(room)).findFirst().orElseThrow();
+        assertThat(choice.openHour()).isEqualTo(8);
+        assertThat(choice.closeHour()).isEqualTo(22);
+        assertThat(choice.weekdays()).contains(DAY.getDayOfWeek().getValue());
+        blocked(HttpStatus.BAD_REQUEST, () -> submit(7, 9));
+        blocked(HttpStatus.BAD_REQUEST, () -> submit(21, 23));
+        var application = submit(21, 22);
+        assertThat(flow.list(dept)).extracting(ApplicationWorkflow.View::id).contains(application.id());
+        http.perform(get("/api/room-applications?mine=true").with(user(dept)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        http.perform(get("/api/room-applications?mine=true").with(user(applicant)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(application.id().toString()));
     }
 
     @Test

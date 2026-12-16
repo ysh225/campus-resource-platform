@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   ApiError,
   campusDate,
-  campusTimestamp,
   explain,
   hourLabel,
   post,
@@ -12,60 +11,44 @@ import {
   type User
 } from '../api'
 import RoomPicker from './RoomPicker.vue'
-import type { RoomLocation, RoomOption } from '../rooms'
-import RecordHeader from './RecordHeader.vue'
-import RecordSchedule from './RecordSchedule.vue'
+import { followingOpenDate, isOpenDay, openingHours, type Application, type OpenRoom } from './application'
+import ApplicationSummary from './ApplicationSummary.vue'
 
-type State = 'DEPT_PENDING' | 'VENUE_PENDING' | 'FINALIZING' | 'APPROVED' | 'REJECTED' | 'EXPIRED'
-type Step = { action: string; actor: string; at: string; reason: string | null }
-type Application = RoomLocation & {
-  id: string
-  reference: string
-  roomId: string
-  roomName: string
-  applicant: string
-  department: string
-  date: string
-  startHour: number
-  endHour: number
-  purpose: string
-  status: State
-  deadline: string
-  reason: string | null
-  canReview: boolean
-  steps: Step[]
-}
 const props = defineProps<{ user: User }>()
 const canApply = computed(() => props.user.permissions.includes('ROOM_APPLY'))
 const canReview = computed(() =>
   props.user.permissions.some((p) => p === 'DEPT_APPROVE' || p === 'VENUE_APPROVE')
 )
-const states: Record<State, string> = {
-  DEPT_PENDING: '待院系初审',
-  VENUE_PENDING: '待场地终审',
-  FINALIZING: '正在确认占用',
-  APPROVED: '已批准',
-  REJECTED: '已驳回',
-  EXPIRED: '超时已撤销'
-}
-const stateTones = {
-  DEPT_PENDING: 'pending', VENUE_PENDING: 'pending', FINALIZING: 'pending', APPROVED: 'success', REJECTED: 'danger', EXPIRED: 'neutral'
-} as const
-const actions: Record<string, string> = {
-  SUBMITTED: '提交申请',
-  DEPT_APPROVED: '初审通过',
-  APPROVED: '终审通过',
-  REJECTED: '申请已驳回',
-  EXPIRED: '超时撤销'
-}
-const rooms = ref<RoomOption[]>([]),
+const rooms = ref<OpenRoom[]>([]),
   rows = ref<Application[]>([])
 const roomId = ref(''),
   date = ref(''),
-  today = ref(campusDate()),
-  start = ref(9),
-  end = ref(10),
+  start = ref<number | null>(9),
+  end = ref<number | null>(10),
   purpose = ref('')
+const loadingRooms = ref(true)
+const room = computed(() => rooms.value.find(r => r.id === roomId.value))
+const now = ref(0)
+const today = computed(() => campusDate(new Date(now.value)))
+let offset = 0
+let timer: number | undefined
+const starts = computed(() => room.value ? openingHours(room.value, date.value, now.value) : [])
+const ends = computed(() => start.value === null || !room.value ? [] :
+  Array.from({length: room.value.closeHour - start.value}, (_, i) => start.value! + i + 1))
+const nextDate = computed(() => room.value ? followingOpenDate(room.value, date.value < today.value ? today.value : date.value) : '')
+const weekdays = computed(() => {
+  const days = room.value?.weekdays ?? []
+  if (days.length === 7) return '每天'
+  return [...days].sort().map(d => '周' + '一二三四五六日'[d - 1]).join('、')
+})
+watch(starts, hours => {
+  if (start.value === null || !hours.includes(start.value)) start.value = hours[0] ?? null
+})
+watch(ends, hours => {
+  if (end.value === null || !hours.includes(end.value)) end.value = hours[0] ?? null
+})
+onUnmounted(() => window.clearInterval(timer))
+
 const queue = ref(canApply.value ? 'mine' : 'todo'),
   reasons = ref<Record<string, string>>({})
 const working = ref(false),
@@ -99,24 +82,30 @@ async function refresh() {
   }
 }
 async function loadRooms() {
+  loadingRooms.value = true
   formError.value = ''
   try {
     const [spaces, clock] = await Promise.all([
-      request<RoomOption[]>('/room-applications/rooms'),
+      request<OpenRoom[]>('/room-applications/rooms'),
       request<CampusTime>('/rooms/time')
     ])
     rooms.value = spaces
-    today.value = clock.date
-    date.value = new Date(Date.parse(clock.date + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10)
+    now.value = Date.parse(clock.now)
+    offset = now.value - Date.now()
+    window.clearInterval(timer)
+    if (!clock.fixed) timer = window.setInterval(() => { now.value = Date.now() + offset }, 1000)
+    date.value = spaces.length ? followingOpenDate(spaces[0], clock.date) : ''
   } catch (e) {
     formError.value = explain(e)
+  } finally {
+    loadingRooms.value = false
   }
 }
 async function submit() {
   if (working.value) return
   notice.value = formError.value = ''
-  if (end.value <= start.value) {
-    formError.value = '结束时间须晚于开始时间。'
+  if (start.value === null || end.value === null || !starts.value.includes(start.value) || !ends.value.includes(end.value)) {
+    formError.value = '请选择开放时间内的有效时段。'
     return
   }
   working.value = true
@@ -189,20 +178,28 @@ onMounted(() => {
 </script>
 <template>
   <form v-if="canApply" class="panel editor" aria-label="用室申请" @submit.prevent="submit">
-    <RoomPicker v-model="roomId" :rooms="rooms" label="申请教室" :disabled="working" inline />
+    <p v-if="loadingRooms" class="data-note" role="status">正在读取开放时间…</p>
+    <RoomPicker v-else-if="rooms.length" v-model="roomId" :rooms="rooms" label="申请教室" :disabled="working" inline />
+    <p v-if="room" class="data-note">开放时间　{{ weekdays }}　{{ hourLabel(room.openHour) }}–{{ hourLabel(room.closeHour) }}</p>
     <div class="form-grid">
       <label>使用日期<input v-model="date" type="date" :min="today" required /></label>
-      <label
-        >开始时间<select v-model.number="start">
-          <option v-for="n in 24" :key="n" :value="n - 1">{{ hourLabel(n - 1) }}</option>
-        </select></label
-      >
-      <label
-        >结束时间<select v-model.number="end">
-          <option v-for="n in 24" :key="n" :value="n">{{ hourLabel(n) }}</option>
-        </select></label
-      >
+      <label>开始时间
+        <select v-model="start" :disabled="!starts.length" required>
+          <option v-if="!starts.length" :value="null">暂无时段</option>
+          <option v-for="hour in starts" :key="hour" :value="hour">{{ hourLabel(hour) }}</option>
+        </select>
+      </label>
+      <label>结束时间
+        <select v-model="end" :disabled="!ends.length" required>
+          <option v-if="!ends.length" :value="null">暂无时段</option>
+          <option v-for="hour in ends" :key="hour" :value="hour">{{ hourLabel(hour) }}</option>
+        </select>
+      </label>
     </div>
+    <p v-if="room && date && !starts.length" role="status" class="data-note">
+      {{ !isOpenDay(room, date) ? '所选日期教室未开放。' : '所选日期已无可申请时段。' }}
+      <button v-if="nextDate" type="button" class="quiet" @click="date = nextDate">改选 {{ nextDate }}</button>
+    </p>
     <label
       >用室事由<textarea
         class="field-input"
@@ -216,8 +213,8 @@ onMounted(() => {
       {{ formError }}
       <button v-if="!rooms.length" class="quiet" type="button" @click="loadRooms">重试</button>
     </p>
-    <p v-else-if="!rooms.length" class="data-note">暂无可供申请的教室</p>
-    <div><button class="primary" :disabled="working || !roomId">提交申请</button></div>
+    <p v-else-if="!loadingRooms && !rooms.length" class="data-note">暂无可供申请的教室</p>
+    <div><button class="primary" :disabled="working || !roomId || !ends.length">提交申请</button></div>
   </form>
   <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
   <section class="panel editor">
@@ -238,22 +235,7 @@ onMounted(() => {
       {{ queue === 'todo' ? '暂无待审申请' : '暂无申请记录' }}
     </p>
     <article v-for="row in visible" :key="row.id" class="application-row">
-      <RecordHeader :room-name="row.roomName" :location="row" :status="states[row.status]" :tone="stateTones[row.status]" />
-      <RecordSchedule :date="row.date" :start-hour="row.startHour" :end-hour="row.endHour" />
-      <p class="record-purpose">{{ row.purpose }}</p>
-      <p v-if="canReview" class="data-note">申请人　{{ row.applicant }}</p>
-      <p v-if="row.reason" class="record-note">{{ row.reason }}</p>
-      <details class="history-trail record-details">
-        <summary>审批记录</summary>
-        <dl v-if="row.reference" class="record-references"><div><dt>申请单号</dt><dd>{{ row.reference }}</dd></div></dl>
-        <p class="data-note" v-if="row.deadline">审批截止　{{ campusTimestamp(row.deadline) }}</p>
-        <ol>
-          <li v-for="(s, i) in row.steps" :key="i">
-            <strong>{{ actions[s.action] || '申请进度更新' }}</strong> · {{ s.actor === 'system' ? '系统' : s.actor }} · {{ campusTimestamp(s.at)
-            }}<span v-if="s.reason"> · {{ s.reason }}</span>
-          </li>
-        </ol>
-      </details>
+      <ApplicationSummary :row="row" :can-review="canReview" />
       <div v-if="row.canReview" class="review-actions">
         <label
           >审批意见<input v-model="reasons[row.id]" maxlength="500" placeholder="驳回时填写原因"
@@ -277,17 +259,6 @@ onMounted(() => {
 }
 .application-row p {
   overflow-wrap: anywhere;
-}
-.history-trail {
-  font-size: 0.91rem;
-}
-.history-trail summary {
-  color: var(--green);
-  cursor: pointer;
-}
-.history-trail p,
-.history-trail li {
-  margin-top: 6px;
 }
 .review-actions {
   display: grid;

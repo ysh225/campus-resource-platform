@@ -23,7 +23,7 @@ const tabs = computed(() => {
   const permissions=user.value?.permissions??[]
   return [
     {id:'reserve',label:'预约',allow:canBookSeat.value || canUseRooms.value},
-    {id:'bookings',label:'我的预约',allow:canBookSeat.value},
+    {id:'bookings',label:'我的预约',allow:canBookSeat.value || permissions.includes('ROOM_APPLY')},
     {id:'display',label:'教室签到码',allow:permissions.includes('ROOM_MANAGE')},
     {id:'catalog',label:'教室与座位',allow:permissions.includes('ROOM_MANAGE')},
     {id:'operations',label:'预约运营',allow:permissions.includes('OPERATIONS_READ') || permissions.includes('SETTINGS_MANAGE')},
@@ -105,7 +105,7 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
         <SeatSearch v-else @booked="booked" />
       </KeepAlive>
     </template>
-    <BookingHistory v-else-if="tab==='bookings'" />
+    <BookingHistory v-else-if="tab==='bookings'" :user="user" />
     <CatalogManager v-else-if="tab==='catalog'" />
     <OperationsView v-else-if="tab==='operations'" :stats="user.permissions.includes('OPERATIONS_READ')" :settings="user.permissions.includes('SETTINGS_MANAGE')" />
     <AccessManager v-else-if="tab==='roles'" />

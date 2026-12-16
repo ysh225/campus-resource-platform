@@ -1,9 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { explain, hourLabel, post, request, type Booking, type CampusTime } from '../api'
+import { explain, hourLabel, post, request, type Booking, type User, type CampusTime } from '../api'
 import RecordHeader from './RecordHeader.vue'
 import RecordSchedule from './RecordSchedule.vue'
 
+import type { Application } from './application'
+import ApplicationSummary from './ApplicationSummary.vue'
+
+const props = defineProps<{ user: User }>()
+const hasSeats = props.user.permissions.includes('SEAT_BOOK')
+const hasRooms = props.user.permissions.includes('ROOM_APPLY')
+const applications = ref<Application[]>([])
 const bookings = ref<Booking[]>([])
 const clock = ref<CampusTime | null>(null)
 const now = ref(0)
@@ -14,8 +21,14 @@ const error = ref('')
 const codes = ref<Record<string,string>>({})
 const feedback = ref<Record<string, { message: string; failed: boolean }>>({})
 const saving = ref('')
-const filter = ref<'all'|'missed'>('all')
-const items = computed(() => bookings.value.filter(b => filter.value === 'all' || b.status === 'MISSED'))
+const filter = ref<'all'|'seats'|'rooms'|'missed'>('all')
+const items = computed(() => {
+  if (filter.value === 'missed') return bookings.value.filter(b => b.status === 'MISSED')
+  if (filter.value === 'seats') return bookings.value
+  if (filter.value === 'rooms') return applications.value
+  return [...bookings.value, ...applications.value].sort((a,b) =>
+    b.date.localeCompare(a.date) || b.startHour - a.startHour)
+})
 const reusing = ref<Booking | null>(null)
 const reuseDate = ref('')
 const reuseHour = ref(9)
@@ -51,14 +64,27 @@ async function rebook() {
 async function load() {
   loading.value = true
   error.value = ''
-  try {
-    const [items, time] = await Promise.all([request<Booking[]>('/reservations'),request<CampusTime>('/rooms/time')])
-    bookings.value = items
+  const [seats, rooms] = await Promise.allSettled([
+    hasSeats ? Promise.all([request<Booking[]>('/reservations'), request<CampusTime>('/rooms/time')]) : null,
+    hasRooms ? request<Application[]>('/room-applications?mine=true') : []
+  ])
+  if (seats.status === 'fulfilled' && seats.value) {
+    const [records, time] = seats.value
+    bookings.value = records
     clock.value = time
     readAt = performance.now()
     updateClock()
-  } catch (e) { error.value = explain(e) }
-  finally { loading.value = false }
+  } else if (seats.status === 'rejected') {
+    bookings.value = []
+    error.value = '座位预约读取失败。' + explain(seats.reason)
+  }
+  if (rooms.status === 'fulfilled') {
+    applications.value = rooms.value.filter(row => row.applicant === props.user.username)
+  } else {
+    applications.value = []
+    error.value += '教室预约读取失败。' + explain(rooms.reason)
+  }
+  loading.value = false
 }
 function updateClock() {
   if (clock.value) now.value = Date.parse(clock.value.now) + (clock.value.fixed ? 0 : performance.now() - readAt)
@@ -99,46 +125,49 @@ onUnmounted(() => window.clearInterval(timer))
 </script>
 <template>
   <div class="page-title"><h1>我的预约</h1><button class="quiet" :disabled="loading || !!saving" @click="load">刷新</button></div>
-  <div class="toolbar">
-    <label>记录类型<select v-model="filter" @change="reusing = null"><option value="all">全部预约</option><option value="missed">违约记录</option></select></label>
+  <div v-if="hasSeats" class="toolbar">
+    <label>记录类型<select v-model="filter" @change="reusing = null"><option value="all">全部预约</option><option v-if="hasRooms" value="seats">座位预约</option><option v-if="hasRooms" value="rooms">教室预约</option><option value="missed">违约记录</option></select></label>
   </div>
   <p v-if="message" class="feedback" role="status">{{ message }}</p>
+  <p v-if="error" class="alert" role="alert">{{ error }} <button class="quiet" @click="load">重试</button></p>
   <section class="record-list" aria-label="预约记录">
     <p v-if="loading" class="state" role="status">正在读取预约…</p>
-    <p v-else-if="error" class="state" role="alert">{{ error }} <button class="quiet" @click="load">重试</button></p>
-    <p v-else-if="!items.length" class="state">{{ filter==='missed' ? '暂无违约记录' : '暂无预约记录' }}</p>
-    <article v-for="b in items" v-else :key="b.id" class="record-card">
-      <RecordHeader :room-name="b.roomName" :location="b" :seat-label="b.seatLabel"
-        :status="bookingStatus(b)" :tone="bookingTone(b)" heading="h2" />
-      <RecordSchedule :date="b.date" :start-hour="b.startHour" :end-hour="b.endHour" />
-      <p v-if="b.status === 'CANCELLED_REPAIR'" class="record-note" data-tone="warning">
-        {{ b.cancelReason || '场地维修' }}，本次免记违约。
-      </p>
-      <form v-if="b.status === 'RESERVED' && checkWindow(b) === '可签到'" class="inline-form" @submit.prevent="checkIn(b)">
-        <label>教室签到码<input v-model="codes[b.id]" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="输入教室屏幕上的编码" /></label>
-        <button class="primary" :disabled="!!saving || !codes[b.id]?.trim()">签到</button>
-      </form>
-      <p v-if="b.status === 'RESERVED' && checkWindow(b) === '未到签到时间'" class="muted">开始后 15 分钟内可签到</p>
-      <div class="record-footer">
-        <details v-if="b.reference || b.repairReference" class="record-details">
-          <summary>预约详情</summary>
-          <dl class="record-references">
-            <div v-if="b.reference"><dt>预约单号</dt><dd>{{ b.reference }}</dd></div>
-            <div v-if="b.repairReference"><dt>关联维修单</dt><dd>{{ b.repairReference }}</dd></div>
-          </dl>
-        </details>
-        <button class="record-action" :disabled="!!saving" :aria-expanded="reusing?.id === b.id" @click="choose(b)">
-          {{ reusing?.id === b.id ? '收起预约表单' : '再次预约该座位' }}
-        </button>
-      </div>
-      <form v-if="reusing?.id === b.id" class="record-form" @submit.prevent="rebook">
-        <div class="form-grid"><label>新预约日期<input type="date" v-model="reuseDate" :min="clock?.date" required></label>
-        <label>新开始整点<input type="number" min="0" max="23" v-model.number="reuseHour" required></label>
-        <label>预约小时数<input type="number" min="1" :max="Math.min(clock?.maxHours || 4, 24 - reuseHour)" v-model.number="reuseHours" required></label></div>
-        <p v-if="reuseError" role="alert" class="alert">{{ reuseError }}</p>
-        <div class="actions"><button class="primary" :disabled="!!saving">确认新预约</button></div>
-      </form>
-      <p v-if="feedback[b.id]" :role="feedback[b.id].failed ? 'alert' : 'status'" :class="feedback[b.id].failed ? 'alert' : 'feedback'">{{ feedback[b.id].message }}</p>
+    <p v-else-if="!items.length && !error" class="state">{{ filter==='missed' ? '暂无违约记录' : '暂无预约记录' }}</p>
+    <article v-for="b in items" v-else :key="('seatId' in b ? 'seat-' : 'room-') + b.id" class="record-card">
+      <ApplicationSummary v-if="'applicant' in b" :row="b" history />
+      <template v-else>
+        <RecordHeader :room-name="b.roomName" :location="b" :seat-label="b.seatLabel"
+          :status="bookingStatus(b)" :tone="bookingTone(b)" heading="h2" />
+        <RecordSchedule :date="b.date" :start-hour="b.startHour" :end-hour="b.endHour" />
+        <p v-if="b.status === 'CANCELLED_REPAIR'" class="record-note" data-tone="warning">
+          {{ b.cancelReason || '场地维修' }}，本次免记违约。
+        </p>
+        <form v-if="b.status === 'RESERVED' && checkWindow(b) === '可签到'" class="inline-form" @submit.prevent="checkIn(b)">
+          <label>教室签到码<input v-model="codes[b.id]" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="输入教室屏幕上的编码" /></label>
+          <button class="primary" :disabled="!!saving || !codes[b.id]?.trim()">签到</button>
+        </form>
+        <p v-if="b.status === 'RESERVED' && checkWindow(b) === '未到签到时间'" class="muted">开始后 15 分钟内可签到</p>
+        <div class="record-footer">
+          <details v-if="b.reference || b.repairReference" class="record-details">
+            <summary>预约详情</summary>
+            <dl class="record-references">
+              <div v-if="b.reference"><dt>预约单号</dt><dd>{{ b.reference }}</dd></div>
+              <div v-if="b.repairReference"><dt>关联维修单</dt><dd>{{ b.repairReference }}</dd></div>
+            </dl>
+          </details>
+          <button class="record-action" :disabled="!!saving" :aria-expanded="reusing?.id === b.id" @click="choose(b)">
+            {{ reusing?.id === b.id ? '收起预约表单' : '再次预约该座位' }}
+          </button>
+        </div>
+        <form v-if="reusing?.id === b.id" class="record-form" @submit.prevent="rebook">
+          <div class="form-grid"><label>新预约日期<input type="date" v-model="reuseDate" :min="clock?.date" required></label>
+          <label>新开始整点<input type="number" min="0" max="23" v-model.number="reuseHour" required></label>
+          <label>预约小时数<input type="number" min="1" :max="Math.min(clock?.maxHours || 4, 24 - reuseHour)" v-model.number="reuseHours" required></label></div>
+          <p v-if="reuseError" role="alert" class="alert">{{ reuseError }}</p>
+          <div class="actions"><button class="primary" :disabled="!!saving">确认新预约</button></div>
+        </form>
+        <p v-if="feedback[b.id]" :role="feedback[b.id].failed ? 'alert' : 'status'" :class="feedback[b.id].failed ? 'alert' : 'feedback'">{{ feedback[b.id].message }}</p>
+      </template>
     </article>
   </section>
 </template>

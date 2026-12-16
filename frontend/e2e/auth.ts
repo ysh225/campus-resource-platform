@@ -32,7 +32,7 @@ export function expectedTabsForPermissions(permissions: readonly string[]): stri
   if (['SEAT_BOOK', 'ROOM_APPLY', 'DEPT_APPROVE', 'VENUE_APPROVE'].some(p => permissions.includes(p))) {
     allowed.push('预约')
   }
-  if (permissions.includes('SEAT_BOOK')) {
+  if (permissions.includes('SEAT_BOOK') || permissions.includes('ROOM_APPLY')) {
     allowed.push('我的预约')
   }
   if (permissions.includes('ROOM_MANAGE')) {
