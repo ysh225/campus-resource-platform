@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { stepNote } from './repair'
 import { campusTimestamp, explain, request } from '../api'
 
 type Entry = {
@@ -15,6 +16,9 @@ const actions: Record<string,string> = {
   SUBMITTED:'提交用室申请', DEPT_APPROVED:'院系初审通过', APPROVED:'场地终审通过',
   REJECTED:'驳回申请', EXPIRED:'申请到期撤销', REPORTED:'提交报修', ASSIGNED:'指派维修人员',
   STARTED:'开始维修', COMPLETED:'维修完工', ACCEPTED:'通过验收', RETURNED:'退回返修',
+  COMMAND_REVIEWED:'重新核验操作', COMMAND_RETRIED:'重新发起操作',
+  DISPATCH_ACCEPTED:'调度员验收通过', DISPATCH_RETURNED:'调度员退回返修',
+  ACCEPTANCE_ESCALATED:'验收超时升级', RATED:'报修人补充评价',
   RESPONSE_ESCALATED:'响应超时升级', RESOLUTION_ESCALATED:'处理超时升级',
   ROOM_BLOCKED:'暂停教室预约', ROOM_RELEASED:'解除工单封锁', SEAT_CANCELLED:'取消受影响的座位预约',
   ROLE_CREATED:'创建角色', GRANT_ADDED:'授予角色', GRANT_REVOKED:'撤销授权',
@@ -24,8 +28,10 @@ const actions: Record<string,string> = {
 const rows = ref<Entry[]>([]), type = ref(''), id = ref(''), error = ref(''), busy = ref(false)
 const clipboardStatus = ref('')
 const noteActions = new Set(['REPORTED','ASSIGNED','STARTED','COMPLETED','ACCEPTED','RETURNED','REJECTED',
+  'DISPATCH_ACCEPTED','DISPATCH_RETURNED','ACCEPTANCE_ESCALATED','RATED',
   'EXPIRED','RESPONSE_ESCALATED','RESOLUTION_ESCALATED'])
 function description(row: Entry) {
+  if (row.action === 'COMMAND_REVIEWED' || row.action === 'COMMAND_RETRIED') return stepNote(row.action, row.detail)
   if (noteActions.has(row.action)) return row.detail
   if (row.action === 'CANCEL_FOR_REPAIR' || row.action === 'SEAT_CANCELLED') return '因场地维修取消，免记违约'
   if (row.action === 'BOOK') {

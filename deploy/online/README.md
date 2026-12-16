@@ -9,7 +9,7 @@
 ```bash
 ref=v1.0.0
 sha=$(git rev-parse "$ref^{commit}")
-deploy/online/package.sh "$ref" ../campus-releases '座位预约、整教室审批与维修联动，数据库 V23'
+deploy/online/package.sh "$ref" ../campus-releases '座位预约、整教室审批与维修联动，数据库 V24'
 ```
 
 构建使用 Java 21 的 Maven 容器，产物位于 `../campus-releases/$sha/`。每个目录对应一个完整提交号。将目录按原名复制到服务器的 `/opt/campus/releases/`，同一版本只上传一次。保留上一份已验收的目录供回退。运行中的服务通过只读挂载使用发布文件。
@@ -82,6 +82,8 @@ systemctl enable --now campus-cert.timer
 ```
 
 ## 版本回退
+
+V24 引入验收截止时间、调度员核验说明及独立评价。V23 的维修服务在完工时写入空截止时间，与新约束冲突。升级后如需回退，选择兼容 V24 的版本，先核对在途验收指令、维修封锁及补评记录。若必须恢复 V23，应先在隔离库验证备份恢复，并核对备份后新增的业务数据。
 
 先核对旧版对当前数据库结构的兼容性。脚本保留当前数据库结构，备份后整体切回上一份应用。生产回退也需要人工批准。切换后复查健康状态、版本和已有业务记录。
 

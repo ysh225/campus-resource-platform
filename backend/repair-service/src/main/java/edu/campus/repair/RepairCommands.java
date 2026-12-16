@@ -41,7 +41,7 @@ public class RepairCommands {
                     retryable, needsReview, value);
         }
     }
-    private record Target(String room, String reference, String technician) {}
+    private record Target(String room, String reference, String technician, String reporter) {}
     private record Attempt(int number, long fencingToken, Instant firstAttemptAt) {}
     static final class DeliveryFailure extends RuntimeException {
         private final Key key;
@@ -223,6 +223,16 @@ public class RepairCommands {
                 """, key.ticket(), key.operation().name());
     }
 
+    void retryRejectedAcceptance(Key key, String actor, Integer rating, String note) {
+        // A definitive rejection has no side effect. Never replace an uncertain or in-flight decision.
+        int changed = db.update("""
+                UPDATE repair_command SET actor=?, rating=?, evaluation=?, requested_at=clock_timestamp()
+                WHERE order_id=? AND operation='ACCEPT' AND status='REJECTED' AND completed_at IS NULL
+                """, actor, rating, note, key.ticket());
+        if (changed != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "验收结果已更新，请刷新");
+        requeue(key);
+    }
+
     boolean review(Key key) {
         return db.update("""
                 UPDATE repair_command
@@ -290,8 +300,8 @@ public class RepairCommands {
         Attempt attempt = claimAttempt(key);
         if (attempt == null) return;
         Target target = db.queryForObject("""
-                SELECT room_id,reference,technician FROM repair_order WHERE id=?
-                """, (r,n) -> new Target(r.getString(1), r.getString(2), r.getString(3)),key.ticket());
+                SELECT room_id,reference,technician,reporter FROM repair_order WHERE id=?
+                """, (r,n) -> new Target(r.getString(1), r.getString(2), r.getString(3), r.getString(4)),key.ticket());
         try {
             UUID ticket = key.ticket();
             String actor = command.actor();
@@ -345,21 +355,27 @@ public class RepairCommands {
             requireCurrentAttempt(key, attempt);
             UUID ticket = key.ticket();
             String actor = command.actor();
-            db.update("UPDATE repair_order SET status='CLOSED',rating=?,evaluation=? WHERE id=?",
-                    command.rating(),command.evaluation(),ticket);
-            String detail = command.rating() + " 分" +
+            boolean dispatch = command.rating() == null;
+            db.update("""
+                    UPDATE repair_order SET status='CLOSED',deadline=NULL,rating=?,evaluation=?,dispatcher_note=?
+                    WHERE id=?
+                    """, command.rating(), dispatch ? null : command.evaluation(),
+                    dispatch ? command.evaluation() : null, ticket);
+            String detail = dispatch ? command.evaluation() : command.rating() + " 分" +
                     (command.evaluation().isEmpty() ? "" : " · " + command.evaluation());
-            long step = history.record(ticket,"ACCEPTED",actor,clock.instant(),detail);
-            history.notify(ticket,target.reference(),"step:"+step,List.of(target.technician()),
-                    "报修人已通过验收",detail);
+            long step = history.record(ticket, dispatch ? "DISPATCH_ACCEPTED" : "ACCEPTED", actor, clock.instant(), detail);
+            history.notify(ticket, target.reference(), "step:" + step, List.of(target.technician()),
+                    dispatch ? "调度员已通过验收" : "报修人已通过验收", detail);
+            if (dispatch) history.notify(ticket, target.reference(), "step:" + step, List.of(target.reporter()),
+                    "调度员已通过验收，可补充评价", detail);
             acknowledge(key, attempt.fencingToken());
         });
     }
 
     private Target lockTarget(UUID ticket) {
         return db.queryForObject("""
-                SELECT room_id,reference,technician FROM repair_order WHERE id=? FOR UPDATE
-                """, (r,n) -> new Target(r.getString(1), r.getString(2), r.getString(3)),ticket);
+                SELECT room_id,reference,technician,reporter FROM repair_order WHERE id=? FOR UPDATE
+                """, (r,n) -> new Target(r.getString(1), r.getString(2), r.getString(3), r.getString(4)),ticket);
     }
 
     private void requireCurrentAttempt(Key key, Attempt attempt) {
@@ -493,8 +509,8 @@ public class RepairCommands {
             RepairCommandPolicy.FailureDecision decision) {
         if (decision.status() == RepairCommandStatus.NEEDS_REVIEW) return decision;
         Target target = db.query("""
-                SELECT room_id,reference,technician FROM repair_order WHERE id=?
-                """, (r,n) -> new Target(r.getString(1),r.getString(2),r.getString(3)),key.ticket())
+                SELECT room_id,reference,technician,reporter FROM repair_order WHERE id=?
+                """, (r,n) -> new Target(r.getString(1),r.getString(2),r.getString(3),r.getString(4)),key.ticket())
                 .stream().findFirst().orElse(null);
         if (target == null) return decision;
         try {

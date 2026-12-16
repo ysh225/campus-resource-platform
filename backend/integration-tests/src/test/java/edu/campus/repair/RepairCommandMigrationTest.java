@@ -166,10 +166,33 @@ class RepairCommandMigrationTest {
             String name = resource.getFilename();
             return Integer.parseInt(name.substring(1, name.indexOf("__")));
         }));
-        assertThat(resources).hasSize(22);
+        assertThat(resources).hasSize(23);
+        UUID waiting = UUID.randomUUID();
         for (var resource : resources) {
+            if (resource.getFilename().startsWith("V24__")) {
+                db.update("INSERT INTO seat_room(id,name,open_hour,close_hour) VALUES ('room','演示教室',8,22)");
+                db.update("""
+                        INSERT INTO identity_account VALUES ('student1','学生','CS','STUDENT','disabled'),
+                                                            ('tech1','维修员','CS','STAFF','disabled')
+                        """);
+                db.update("""
+                        INSERT INTO repair_order(id, room_id, room_name, reporter, technician,
+                                                 description, status, reported_at, cycle)
+                        SELECT ?, id, name, 'student1', 'tech1', '灯管故障', 'AWAITING_ACCEPTANCE',
+                               '2026-12-15 02:00:00+00', 3 FROM seat_room LIMIT 1
+                        """, waiting);
+                db.update("""
+                        INSERT INTO repair_step(order_id, action, actor, occurred_at, note)
+                        VALUES (?, 'COMPLETED', 'tech1', '2026-12-15 03:00:00+00', '初次完工'),
+                               (?, 'COMPLETED', 'tech1', '2026-12-15 05:00:00+00', '返修完工')
+                        """, waiting, waiting);
+            }
             db.execute(resource.getContentAsString(StandardCharsets.UTF_8));
         }
+        assertThat(db.queryForObject("""
+                SELECT deadline FROM repair_order WHERE id=? AND cycle=4
+                AND status='AWAITING_ACCEPTANCE' AND rating IS NULL AND dispatcher_note IS NULL
+                """, Timestamp.class, waiting).toInstant()).isEqualTo(Instant.parse("2026-12-16T05:00:00Z"));
         assertThat(db.queryForObject("SELECT to_regclass('repair_command')", String.class))
                 .isEqualTo("repair_command");
         assertThat(db.queryForObject("""

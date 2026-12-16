@@ -103,6 +103,7 @@ services:
       CAMPUS_APPROVAL_URL: http://approval:8080
       CAMPUS_REPAIR_RESPONSE_MINUTES: ${CAMPUS_REPAIR_RESPONSE_MINUTES:-60}
       CAMPUS_REPAIR_RESOLUTION_MINUTES: ${CAMPUS_REPAIR_RESOLUTION_MINUTES:-1440}
+      CAMPUS_REPAIR_ACCEPTANCE_MINUTES: ${CAMPUS_REPAIR_ACCEPTANCE_MINUTES:-1440}
     volumes: [repair-credentials:/run/campus:ro]
   web:
     build: {context: ., dockerfile: deploy/web.Dockerfile}

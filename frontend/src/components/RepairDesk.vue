@@ -22,7 +22,7 @@ const notice = ref('')
 const polling = ref(false)
 const pollExhausted = ref(false)
 const syncNotices = ref<Record<string, string>>({})
-const statusFilter = ref<RepairStatus | ''>('')
+const statusFilter = ref<RepairStatus | 'overdue' | ''>('')
 const scope = ref<'all' | 'mine' | 'todo'>('all')
 type PendingAction = NonNullable<RepairTicket['pendingAction']>
 const POLL_DELAYS = [3_000, 5_000, 10_000, 20_000, 30_000]
@@ -40,9 +40,12 @@ const hasWorkQueue = computed(() =>
   props.user.permissions.some(p => p === 'REPAIR_DISPATCH' || p === 'REPAIR_WORK')
 )
 const visible = computed(() => tickets.value.filter(ticket => {
-  if (statusFilter.value && statusFilter.value !== ticket.status) return false
+  if (statusFilter.value === 'overdue') {
+    if (!ticket.acceptanceOverdue) return false
+  } else if (statusFilter.value && statusFilter.value !== ticket.status) return false
   if (scope.value === 'mine') return ticket.reporter === props.user.username
   if (scope.value === 'todo') return ticket.canAssign || ticket.canStart || ticket.canComplete || ticket.canAccept
+    || ticket.canRate || ticket.command?.canRetry || ticket.notificationCommand?.canRetry
   return true
 }))
 
@@ -276,6 +279,13 @@ function updateTicket(ticket: RepairTicket) {
   if (index >= 0) tickets.value.splice(index, 1, ticket)
   else tickets.value.unshift(ticket)
   actionError.value = listError.value = ''
+  notice.value = ''
+  if (!ticket.pendingAction && previous?.status === 'AWAITING_ACCEPTANCE') {
+    if (ticket.status === 'CLOSED') notice.value = '验收通过，工单已关闭'
+    if (ticket.status === 'IN_PROGRESS') notice.value = '已退回返修，教室仍暂停预约'
+  } else if (previous?.canRate && ticket.rating) {
+    notice.value = '评价已提交'
+  }
   synchronizePolling()
 }
 
@@ -361,6 +371,7 @@ onBeforeUnmount(() => {
       <label>工单状态
         <select v-model="statusFilter">
           <option value="">全部状态</option>
+          <option v-if="user.permissions.includes('REPAIR_DISPATCH')" value="overdue">验收超时</option>
           <option v-for="(label, value) in statusLabels" :key="value" :value="value">{{ label }}</option>
         </select>
       </label>

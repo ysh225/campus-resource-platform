@@ -218,6 +218,68 @@ class RepairOrderTests {
     }
 
     @Test
+    void dispatchCanReturnThenInspectWithoutScoringAndOnlyTheReporterCanRateOnce() throws Exception {
+        UUID id = assign();
+        orders.start(tech, id);
+        var waiting = orders.complete(tech, id, "更换灯管");
+        assertThat(waiting.deadline()).isEqualTo(NOW.plusSeconds(86400));
+        var dispatchView = orders.list(dispatcher).stream().filter(v -> v.id().equals(id)).findFirst().orElseThrow();
+        assertThat(dispatchView.canAccept()).isTrue();
+        assertThat(dispatchView.dispatchAcceptance()).isTrue();
+        assertThat(dispatchView.acceptanceOverdue()).isFalse();
+        denied(HttpStatus.BAD_REQUEST, () -> orders.accept(dispatcher, id, null, " "));
+        denied(HttpStatus.FORBIDDEN, () -> orders.accept(dispatcher, id, 5, "代评"));
+        denied(HttpStatus.BAD_REQUEST, () -> orders.returnForRepair(dispatcher, id, ""));
+        denied(HttpStatus.CONFLICT, () -> orders.rate(reporter, id, 5, ""));
+        grant(tech, "物业调度");
+        denied(HttpStatus.FORBIDDEN, () -> orders.accept(tech, id, null, "自验"));
+        denied(HttpStatus.FORBIDDEN, () -> orders.returnForRepair(tech, id, "自退"));
+        revoke(tech, "物业调度");
+        revoke(dispatcher, "物业调度");
+        denied(HttpStatus.NOT_FOUND, () -> orders.accept(dispatcher, id, null, "越权"));
+        denied(HttpStatus.NOT_FOUND, () -> orders.returnForRepair(dispatcher, id, "越权"));
+        grant(dispatcher, "物业调度");
+        clock.now.set(NOW.plusSeconds(300));
+        var returned = orders.returnForRepair(dispatcher, id, "开关异常");
+        assertThat(returned.status()).isEqualTo(RepairOrders.State.IN_PROGRESS);
+        assertThat(activeHolds()).isOne();
+        var again = orders.complete(tech, id, "更换开关");
+        assertThat(again.deadline()).isEqualTo(clock.instant().plusSeconds(86400));
+        clock.now.set(again.deadline().minusSeconds(1));
+        assertThat(orders.due(clock.instant())).doesNotContain(id);
+        clock.now.set(again.deadline());
+        assertThat(orders.due(clock.instant())).contains(id);
+        orders.escalate(id);
+        orders.escalate(id);
+        assertThat(alertMail(id, dispatcher)).isOne();
+        assertThat(activeHolds()).isOne();
+        http.perform(get("/api/repairs").with(user(dispatcher)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].acceptanceOverdue").value(true));
+        http.perform(post("/api/repairs/{id}/accept", id).with(user(dispatcher)).with(csrf())
+                .contentType("application/json").content("{\"note\":\"现场复测通过\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"))
+                .andExpect(jsonPath("$.rating").isEmpty()).andExpect(jsonPath("$.canRate").value(false));
+        assertThat(activeHolds()).isZero();
+        orders.accept(dispatcher, id, null, "现场复测通过");
+        denied(HttpStatus.CONFLICT, () -> orders.returnForRepair(reporter, id, "迟到的返修"));
+        denied(HttpStatus.FORBIDDEN, () -> orders.rate(dispatcher, id, 5, ""));
+        denied(HttpStatus.BAD_REQUEST, () -> orders.rate(reporter, id, 0, ""));
+        assertThat(orders.list(reporter).getFirst().canRate()).isTrue();
+        http.perform(post("/api/repairs/{id}/rate", id).with(user(reporter)).with(csrf())
+                .contentType("application/json").content("{\"rating\":4,\"note\":\"照明恢复\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rating").value(4))
+                .andExpect(jsonPath("$.canRate").value(false));
+        denied(HttpStatus.CONFLICT, () -> orders.rate(reporter, id, 1, ""));
+        assertThat(db.queryForObject("SELECT dispatcher_note FROM repair_order WHERE id=?", String.class, id))
+                .isEqualTo("现场复测通过");
+        assertThat(db.queryForList("""
+                SELECT actor || ':' || action FROM audit_event WHERE resource_type='REPAIR' AND resource_id=?
+                AND action IN ('DISPATCH_RETURNED','ACCEPTANCE_ESCALATED','DISPATCH_ACCEPTED','RATED')
+                """, String.class, id.toString())).containsExactlyInAnyOrder(dispatcher + ":DISPATCH_RETURNED",
+                "system:ACCEPTANCE_ESCALATED", dispatcher + ":DISPATCH_ACCEPTED", reporter + ":RATED");
+    }
+
+    @Test
     void anUnroutedEscalationIsDeliveredAfterAScopedDispatcherBecomesAvailable() {
         UUID id = report();
         revoke(dispatcher, "物业调度");
@@ -236,7 +298,47 @@ class RepairOrderTests {
     }
 
     @Test
+    void dispatcherCanRecoverAnOverdueAcceptanceWithoutReplacingTheReportersDecision() {
+        UUID id = assign();
+        orders.start(tech, id);
+        var waiting = orders.complete(tech, id, "更换开关");
+        var configuration = new InternalServiceFailure(
+                HttpStatus.FORBIDDEN, "M1_FORBIDDEN", "internal authentication mismatch", false, null);
+        doThrow(configuration).doCallRealMethod().when(seats).releaseRepair(room, id, reporter);
+        denied(HttpStatus.CONFLICT, () -> orders.accept(reporter, id, 4, "已恢复"));
+        denied(HttpStatus.FORBIDDEN, () -> orders.review(dispatcher, id, RepairCommands.Operation.ACCEPT));
+        clock.now.set(waiting.deadline());
+        orders.escalate(id);
+        var view = orders.list(dispatcher).getFirst();
+        assertThat(view.command().canRetry()).isTrue();
+        assertThat(view.canAccept()).isFalse();
+        denied(HttpStatus.CONFLICT, () -> orders.returnForRepair(dispatcher, id, "改变决定"));
+        denied(HttpStatus.CONFLICT, () -> orders.accept(dispatcher, id, null, "替换原决定"));
+        assertThat(activeHolds()).isOne();
+        var result = orders.review(dispatcher, id, RepairCommands.Operation.ACCEPT);
+        assertThat(result.status()).isEqualTo(RepairCommandStatus.SUCCEEDED);
+        var closed = orders.list(reporter).getFirst();
+        assertThat(closed.rating()).isEqualTo(4);
+        assertThat(closed.evaluation()).isEqualTo("已恢复");
+        assertThat(activeHolds()).isZero();
+        assertThat(db.queryForList("""
+                SELECT actor || ':' || action FROM audit_event WHERE resource_type='REPAIR' AND resource_id=?
+                AND action IN ('COMMAND_REVIEWED','ACCEPTED')
+                """, String.class, id.toString())).containsExactlyInAnyOrder(
+                dispatcher + ":COMMAND_REVIEWED", reporter + ":ACCEPTED");
+    }
+
+    @Test
     void simultaneousAcceptanceAndReturnCommitOneDecisionAndKeepTheMatchingRoomState() throws Exception {
+        competeAcceptanceAndReturn(reporter);
+    }
+
+    @Test
+    void simultaneousReporterAcceptanceAndDispatcherReturnCommitOneDecision() throws Exception {
+        competeAcceptanceAndReturn(dispatcher);
+    }
+
+    private void competeAcceptanceAndReturn(String returningUser) throws Exception {
         UUID id = assign();
         orders.start(tech,id);
         orders.complete(tech,id,"已完工");
@@ -245,7 +347,7 @@ class RepairOrderTests {
         var pool = Executors.newFixedThreadPool(2);
         try {
             var accepted = pool.submit(compete(ready,start, () -> orders.accept(reporter,id,5,"通过")));
-            var returned = pool.submit(compete(ready,start, () -> orders.returnForRepair(reporter,id,"需返修")));
+            var returned = pool.submit(compete(ready,start, () -> orders.returnForRepair(returningUser,id,"需返修")));
             assertThat(ready.await(5,TimeUnit.SECONDS)).isTrue();
             start.countDown();
             assertThat(List.of(accepted.get(10,TimeUnit.SECONDS), returned.get(10,TimeUnit.SECONDS)))

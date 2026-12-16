@@ -32,6 +32,7 @@ const tabs = computed(() => {
     {id:'repairs',label:'物业报修',allow:true},
   ].filter(item=>item.allow)
 })
+const catalog = ref<InstanceType<typeof CatalogManager> | null>(null)
 const tab = ref('')
 const loading = ref(true)
 const loadError = ref('')
@@ -53,7 +54,7 @@ async function restore() {
   } finally { loading.value = false }
 }
 async function logout() {
-  if (leaving.value) return
+  if (leaving.value || (catalog.value && !catalog.value.canLeave())) return
   leaving.value = true
   try { await endSession(); setUser(null) } catch (e) { notice.value = explain(e) }
   finally { leaving.value = false }
@@ -67,6 +68,7 @@ function booked() {
   notice.value = '预约成功'
 }
 function navigate(to: string) {
+  if (user.value && to !== tab.value && catalog.value && !catalog.value.canLeave()) return
   if (to === 'reserve' && tab.value !== to) roomMode.value = !canBookSeat.value
   tab.value = to
   notice.value = ''
@@ -106,7 +108,7 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
       </KeepAlive>
     </template>
     <BookingHistory v-else-if="tab==='bookings'" :user="user" />
-    <CatalogManager v-else-if="tab==='catalog'" />
+    <CatalogManager ref="catalog" v-else-if="tab==='catalog'" />
     <OperationsView v-else-if="tab==='operations'" :stats="user.permissions.includes('OPERATIONS_READ')" :settings="user.permissions.includes('SETTINGS_MANAGE')" />
     <AccessManager v-else-if="tab==='roles'" />
     <AuditView v-else-if="tab==='audit'" />

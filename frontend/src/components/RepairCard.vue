@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ApiError, campusTimestamp, explain, post, request } from '../api'
-import { statusLabels, stepLabels, type RepairCommand, type RepairCommandStatus, type RepairTicket } from './repair'
+import { statusLabels, stepLabels, stepNote, type RepairCommand, type RepairCommandStatus, type RepairTicket } from './repair'
 import RecordHeader from './RecordHeader.vue'
 
-type Action = 'assign' | 'start' | 'complete' | 'accept' | 'return'
+type Action = 'assign' | 'start' | 'complete' | 'accept' | 'return' | 'rate'
 const stateTones = {
   REPORTED: 'pending', ASSIGNED: 'pending', IN_PROGRESS: 'active', AWAITING_ACCEPTANCE: 'pending', CLOSED: 'success'
 } as const
@@ -22,9 +22,15 @@ const error = ref('')
 const ticketPath = computed(() => '/repairs/' + encodeURIComponent(props.ticket.id))
 const responsePhase = computed(() => ['REPORTED', 'ASSIGNED'].includes(props.ticket.status))
 const decisionLabels: Record<Action, string> = {
-  assign: '确认派单', start: '确认开工', complete: '提交完工', accept: '确认验收', return: '确认退回',
+  assign: '确认派单', start: '确认开工', complete: '提交完工', accept: '确认验收', return: '确认退回', rate: '提交评价',
 }
-const needsNote = computed(() => action.value === 'complete' || action.value === 'return')
+const dispatchCheck = computed(() => action.value === 'accept' && !!props.ticket.dispatchAcceptance)
+const needsNote = computed(() => action.value === 'complete' || action.value === 'return' || dispatchCheck.value)
+const needsRating = computed(() => action.value === 'rate' || (action.value === 'accept' && !dispatchCheck.value))
+const deadlineLabel = computed(() => props.ticket.status === 'AWAITING_ACCEPTANCE'
+  ? '验收截止' : responsePhase.value ? '响应截止' : '维修截止')
+const completion = computed(() => props.ticket.status === 'AWAITING_ACCEPTANCE'
+  ? [...props.ticket.steps].reverse().find(step => step.action === 'COMPLETED')?.note : null)
 const referenceLabel = computed(() => props.ticket.reference?.trim() || '待补充')
 const waitingText = computed(() => {
   if (!submitting.value) return ''
@@ -35,15 +41,16 @@ const waitingText = computed(() => {
 const canSubmit = computed(() => {
   if (busy.value) return false
   if (action.value === 'assign') return !!technician.value
-  if (action.value === 'accept') return !!rating.value
+  if (needsRating.value) return !!rating.value
   if (needsNote.value) return !!note.value.trim()
   return !!action.value
 })
 const activeEscalation = computed(() => {
+  if (props.ticket.acceptanceOverdue) return '验收已超时'
   if (props.ticket.status !== 'IN_PROGRESS' && !responsePhase.value) return null
   for (const step of [...props.ticket.steps].reverse()) {
     if (step.action.endsWith('_ESCALATED')) return stepLabels[step.action]
-    if (['RETURNED', 'STARTED', 'REPORTED'].includes(step.action)) return null
+    if (['RETURNED', 'DISPATCH_RETURNED', 'STARTED', 'REPORTED'].includes(step.action)) return null
   }
   return null
 })
@@ -160,7 +167,7 @@ async function submit() {
   submitting.value = true
   error.value = ''
   const payload = current === 'assign' ? { technician: technician.value }
-    : current === 'accept' ? { rating: rating.value, note: note.value.trim() }
+    : needsRating.value ? { rating: rating.value, note: note.value.trim() }
     : needsNote.value ? { note: note.value.trim() } : {}
   try {
     const result = await post<RepairTicket>(ticketPath.value + '/' + current, payload)
@@ -221,9 +228,10 @@ function recheckNotification() {
       <div><dt>报修人</dt><dd>{{ ticket.reporter }}</dd></div>
       <div><dt>报修时间</dt><dd>{{ campusTimestamp(ticket.reportedAt) }}</dd></div>
       <div v-if="ticket.technician"><dt>维修人员</dt><dd>{{ ticket.technician }}</dd></div>
-      <div v-if="ticket.deadline"><dt>{{ responsePhase ? '响应截止' : '维修截止' }}</dt><dd>{{ campusTimestamp(ticket.deadline) }}</dd></div>
+      <div v-if="ticket.deadline"><dt>{{ deadlineLabel }}</dt><dd>{{ campusTimestamp(ticket.deadline) }}</dd></div>
       <div v-if="ticket.rating"><dt>验收评分</dt><dd>{{ ticket.rating }} / 5</dd></div>
     </dl>
+    <p v-if="completion" class="description">完工说明 · {{ completion }}</p>
     <p v-if="ticket.evaluation" class="description">验收评价 · {{ ticket.evaluation }}</p>
     <p v-if="activeEscalation" class="overdue">{{ activeEscalation }}</p>
     <section v-if="commandNotice" class="command-state" :data-status="activeCommand?.status">
@@ -255,15 +263,16 @@ function recheckNotification() {
         <li v-for="(step, i) in ticket.steps" :key="i">
           <strong>{{ stepLabels[step.action] || '工单进度更新' }}</strong>
           <span class="data-note">{{ step.actor === 'system' ? '系统' : step.actor }} · {{ campusTimestamp(step.at) }}</span>
-          <p v-if="step.note" class="description">{{ step.note }}</p>
+          <p v-if="step.note" class="description">{{ stepNote(step.action, step.note) }}</p>
         </li>
       </ol>
     </details>
-    <div v-if="!action && (ticket.canAssign || ticket.canStart || ticket.canComplete || ticket.canAccept)" class="actions">
+    <div v-if="!action && (ticket.canAssign || ticket.canStart || ticket.canComplete || ticket.canAccept || ticket.canRate)" class="actions">
       <button v-if="ticket.canAssign" class="record-action" @click="open('assign')">{{ ticket.technician ? '改派人员' : '指派维修人员' }}</button>
       <button v-if="ticket.canStart" class="record-action" @click="open('start')">开始维修</button>
       <button v-if="ticket.canComplete" class="record-action" @click="open('complete')">登记完工</button>
-      <button v-if="ticket.canAccept" class="record-action" @click="open('accept')">验收通过</button>
+      <button v-if="ticket.canAccept" class="record-action" @click="open('accept')">{{ ticket.dispatchAcceptance ? '调度验收' : '验收通过' }}</button>
+      <button v-if="ticket.canRate" class="record-action" @click="open('rate')">补充评价</button>
       <button v-if="ticket.canAccept" class="quiet danger" @click="open('return')">退回返修</button>
     </div>
     <form v-if="action" class="ticket-form" :aria-busy="submitting" @submit.prevent="submit">
@@ -274,14 +283,14 @@ function recheckNotification() {
         </select>
       </label>
       <p v-if="action === 'start'" class="data-note">开工后将暂停本教室预约，并取消受影响的未签到预约。</p>
-      <label v-if="action === 'accept'">验收评分
+      <label v-if="needsRating">验收评分
         <select v-model="rating" required :disabled="busy">
           <option value="" disabled>选择评分</option>
           <option v-for="points in [5, 4, 3, 2, 1]" :key="points" :value="points">{{ points }} 分</option>
         </select>
       </label>
-      <label v-if="needsNote || action === 'accept'">
-        {{ action === 'return' ? '返修原因' : action === 'complete' ? '完工说明' : '验收评价（选填）' }}
+      <label v-if="needsNote || needsRating">
+        {{ action === 'return' ? '返修原因' : action === 'complete' ? '完工说明' : dispatchCheck ? '验收说明' : '验收评价（选填）' }}
         <textarea v-model="note" class="field-input" rows="2" maxlength="500" :required="needsNote" :disabled="busy"></textarea>
       </label>
       <p v-if="waitingText" class="data-note" role="status">{{ waitingText }}</p>

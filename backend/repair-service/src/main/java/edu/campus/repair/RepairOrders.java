@@ -37,7 +37,8 @@ public class RepairOrders {
                 String reporter, String technician,
                 String description, State status, Instant reportedAt, Instant deadline, Integer rating,
                 String evaluation, List<RepairHistory.Step> steps, boolean canAssign, boolean canStart,
-                boolean canComplete, boolean canAccept, String pendingAction,
+                boolean canComplete, boolean canAccept, boolean dispatchAcceptance,
+                boolean canRate, boolean acceptanceOverdue, String pendingAction,
                 RepairCommands.CommandView command, RepairCommands.CommandView notificationCommand) {}
     record Choice(String id, String name, String building, Integer floor, String roomNumber) {}
     private record Locked(RoomInfo room, Ticket ticket) {}
@@ -50,14 +51,16 @@ public class RepairOrders {
     private final RepairCommands commands;
     private final TransactionTemplate transactions;
     private final RepairHistory history;
-    private final Duration responseTime, resolutionTime;
+    private final Duration responseTime, resolutionTime, acceptanceTime;
 
     RepairOrders(JdbcTemplate db, Clock clock, IdentityAccounts accounts, AccessRules access, RoomDirectory rooms,
                  RepairCommands commands, TransactionTemplate transactions, RepairHistory history,
                  @Value("${CAMPUS_REPAIR_RESPONSE_MINUTES:60}") long response,
-                 @Value("${CAMPUS_REPAIR_RESOLUTION_MINUTES:1440}") long resolution) {
-        if (response < 1 || response > 525600 || resolution < 1 || resolution > 525600)
-            throw new IllegalArgumentException("维修响应与处理时限须为 1 至 525600 分钟");
+                 @Value("${CAMPUS_REPAIR_RESOLUTION_MINUTES:1440}") long resolution,
+                 @Value("${CAMPUS_REPAIR_ACCEPTANCE_MINUTES:1440}") long acceptance) {
+        if (response < 1 || response > 525600 || resolution < 1 || resolution > 525600
+                || acceptance < 1 || acceptance > 525600)
+            throw new IllegalArgumentException("维修响应、处理与验收时限须为 1 至 525600 分钟");
         this.db = db;
         this.clock = clock;
         this.accounts = accounts;
@@ -68,6 +71,7 @@ public class RepairOrders {
         this.history = history;
         this.responseTime = Duration.ofMinutes(response);
         this.resolutionTime = Duration.ofMinutes(resolution);
+        this.acceptanceTime = Duration.ofMinutes(acceptance);
     }
 
     List<Choice> choices(String user) {
@@ -127,7 +131,8 @@ public class RepairOrders {
         if (!visible(user, ticket, room, rights)) throw missing();
         if (!rights.allows("REPAIR_DISPATCH", room.id(), room.department()))
             throw forbidden("当前账号无权在该教室派单");
-        return access.usersWith("REPAIR_WORK", room.id(), room.department());
+        return access.usersWith("REPAIR_WORK", room.id(), room.department()).stream()
+                .filter(name -> !name.equals(ticket.reporter)).toList();
     }
 
     @Transactional
@@ -139,6 +144,7 @@ public class RepairOrders {
         if (!assignable(t.status)) throw conflict("当前工单已结束维修派单，请刷新进度");
         if (technician == null || !access.allows(technician, "REPAIR_WORK", room.id(), room.department()))
             throw bad("请选择有该教室维修权限的人员");
+        if (technician.equals(t.reporter)) throw bad("请选择报修人以外的维修人员");
         if (technician.equals(t.technician)) throw conflict("工单已指派给该维修人员");
         Instant now = clock.instant();
         markOverdue(t, room, now);
@@ -182,7 +188,8 @@ public class RepairOrders {
         String detail = text(note, true, "请填写完工说明（最多 500 字）");
         Instant now = clock.instant();
         markOverdue(t, current.room, now);
-        db.update("UPDATE repair_order SET status='AWAITING_ACCEPTANCE',deadline=NULL WHERE id=?", id);
+        db.update("UPDATE repair_order SET status='AWAITING_ACCEPTANCE',cycle=cycle+1,deadline=? WHERE id=?",
+                ts(now.plus(acceptanceTime)), id);
         long step = history.record(id, "COMPLETED", user, now, detail);
         history.notify(id, t.reference(), stepKey(step), List.of(t.reporter), "维修完工待验收", detail);
         return refreshed(user, current);
@@ -192,13 +199,16 @@ public class RepairOrders {
     public View returnForRepair(String user, UUID id, String note) {
         Locked current = forActor(user, id);
         Ticket t = current.ticket;
-        requireAcceptance(user, t);
+        boolean dispatch = dispatchAcceptance(user, current);
+        requireState(t, State.AWAITING_ACCEPTANCE, "当前工单未处于待验收状态");
         String detail = text(note, true, "请填写退回原因（最多 500 字）");
         Instant now = clock.instant();
+        markOverdue(t, current.room, now);
         db.update("UPDATE repair_order SET status='IN_PROGRESS',cycle=cycle+1,deadline=? WHERE id=?",
                 ts(now.plus(resolutionTime)), id);
-        long step = history.record(id, "RETURNED", user, now, detail);
-        history.notify(id, t.reference(), stepKey(step), List.of(t.technician), "工单已退回维修", detail);
+        long step = history.record(id, dispatch ? "DISPATCH_RETURNED" : "RETURNED", user, now, detail);
+        history.notify(id, t.reference(), stepKey(step),
+                dispatch ? List.of(t.technician, t.reporter) : List.of(t.technician), "工单已退回维修", detail);
         return refreshed(user, current);
     }
 
@@ -206,25 +216,46 @@ public class RepairOrders {
         Key key = new Key(id,Operation.ACCEPT);
         Locked current = transactions.execute(status -> {
             Locked locked = visibleTo(user,id);
-            if (!user.equals(locked.ticket.reporter)) throw forbidden("仅报修人可以验收该工单");
-            if (rating == null || rating < 1 || rating > 5) throw bad("请填写 1 至 5 分的验收评分");
-            String evaluation = text(note,false,"评价说明最多 500 字");
-            var command = commands.requested(key,user,rating,evaluation);
-            if (command == null) {
+            boolean dispatch = dispatchAcceptance(user, locked);
+            if (dispatch && rating != null) throw forbidden("维修评分由报修人填写");
+            if (!dispatch) requireRating(rating);
+            String evaluation = text(note, dispatch, dispatch ? "请填写验收说明（最多 500 字）" : "评价说明最多 500 字");
+            var command = commands.intent(key);
+            if (command == null || command.status() == RepairCommandStatus.REJECTED) {
                 requireIdle(id);
-                requireAcceptance(user,locked.ticket);
-                commands.enqueue(key,user,rating,evaluation);
-            } else if (command.status() == RepairCommandStatus.NEEDS_REVIEW) {
-                throw new RepairCommandFailure(commands.commandView(key));
-            } else if (command.status() == RepairCommandStatus.REJECTED) {
-                requireAcceptance(user,locked.ticket);
-                commands.requeue(key);
-                history.record(id,"COMMAND_RETRIED",user,clock.instant(),key.operation().name());
+                requireState(locked.ticket, State.AWAITING_ACCEPTANCE, "当前工单未处于待验收状态");
+                markOverdue(locked.ticket, locked.room, clock.instant());
+                if (command == null) {
+                    commands.enqueue(key,user,rating,evaluation);
+                } else {
+                    commands.retryRejectedAcceptance(key, user, rating, evaluation);
+                    history.record(id,"COMMAND_RETRIED",user,clock.instant(),key.operation().name());
+                }
+            } else {
+                commands.requested(key,user,rating,evaluation);
+                if (command.status() == RepairCommandStatus.NEEDS_REVIEW)
+                    throw new RepairCommandFailure(commands.commandView(key));
             }
             return locked;
         });
         synchronize(key, user);
         return refreshed(user,current);
+    }
+
+    @Transactional
+    public View rate(String user, UUID id, Integer rating, String note) {
+        Locked current = forActor(user, id);
+        Ticket t = current.ticket;
+        if (!user.equals(t.reporter)) throw forbidden("仅报修人可以评价");
+        requireState(t, State.CLOSED, "请在验收通过后评价");
+        if (t.rating != null) throw conflict("该工单已评价");
+        requireRating(rating);
+        String evaluation = text(note, false, "评价说明最多 500 字");
+        db.update("UPDATE repair_order SET rating=?,evaluation=? WHERE id=?", rating, evaluation, id);
+        String detail = rating + " 分" + (evaluation.isEmpty() ? "" : " · " + evaluation);
+        long step = history.record(id, "RATED", user, clock.instant(), detail);
+        history.notify(id, t.reference(), stepKey(step), List.of(t.technician), "报修人已评价", detail);
+        return refreshed(user, current);
     }
 
     private void synchronize(Key key, String user) {
@@ -266,7 +297,7 @@ public class RepairOrders {
         if (!hasReviewAuthority(user, current.ticket, current.room, rights, operation)) {
             switch (operation) {
                 case START -> requireTechnician(user, current);
-                case ACCEPT -> throw forbidden("仅报修人可以重新核验验收结果");
+                case ACCEPT -> throw forbidden("当前账号无权重新核验验收结果");
                 case NOTIFY -> access.require(user, "REPAIR_DISPATCH",
                         current.room.id(), current.room.department());
             }
@@ -291,7 +322,13 @@ public class RepairOrders {
         return switch (operation) {
             case START -> user.equals(ticket.technician())
                     && rights.allows("REPAIR_WORK", room.id(), room.department());
-            case ACCEPT -> user.equals(ticket.reporter());
+            case ACCEPT -> {
+                var intent = commands.intent(new Key(ticket.id, Operation.ACCEPT));
+                boolean dispatch = !user.equals(ticket.technician)
+                        && rights.allows("REPAIR_DISPATCH", room.id(), room.department());
+                yield (user.equals(ticket.reporter) && (intent == null || user.equals(intent.actor())))
+                        || (dispatch && intent != null && (user.equals(intent.actor()) || overdueAcceptance(ticket)));
+            }
             case NOTIFY -> rights.allows("REPAIR_DISPATCH", room.id(), room.department());
         };
     }
@@ -319,9 +356,19 @@ public class RepairOrders {
         access.require(user, "REPAIR_WORK", current.room.id(), current.room.department());
     }
 
-    private void requireAcceptance(String user, Ticket t) {
-        if (!user.equals(t.reporter)) throw forbidden("仅报修人可以验收该工单");
-        requireState(t, State.AWAITING_ACCEPTANCE, "当前工单未处于待验收状态");
+    private boolean dispatchAcceptance(String user, Locked current) {
+        if (user.equals(current.ticket.technician)) throw forbidden("维修人员无法验收自己维修的工单");
+        if (user.equals(current.ticket.reporter)) return false;
+        access.require(user, "REPAIR_DISPATCH", current.room.id(), current.room.department());
+        return true;
+    }
+
+    private boolean overdueAcceptance(Ticket t) {
+        return t.status == State.AWAITING_ACCEPTANCE && !clock.instant().isBefore(t.deadline);
+    }
+
+    private static void requireRating(Integer rating) {
+        if (rating == null || rating < 1 || rating > 5) throw bad("请填写 1 至 5 分的维修评分");
     }
 
     private static void requireState(Ticket ticket, State state, String message) {
@@ -395,11 +442,15 @@ public class RepairOrders {
                         && canReview(user, t, room, rights, Operation.NOTIFY));
             }
         }
+        boolean reporter = user.equals(t.reporter);
+        boolean canAccept = pending == null && t.status == State.AWAITING_ACCEPTANCE
+                && !user.equals(t.technician) && (reporter || dispatch);
         return new View(t.id, t.reference, t.roomId, t.roomName, room.building(), room.floor(), room.roomNumber(),
                 t.reporter, t.technician, t.description, t.status, t.reportedAt,
                 t.deadline, t.rating, t.evaluation, history.steps(t.id), pending == null && dispatch && assignable(t.status),
                 pending == null && worker && t.status == State.ASSIGNED, pending == null && worker && t.status == State.IN_PROGRESS,
-                pending == null && user.equals(t.reporter) && t.status == State.AWAITING_ACCEPTANCE,pending,
+                canAccept, canAccept && !reporter, reporter && t.status == State.CLOSED && t.rating == null,
+                overdueAcceptance(t), pending,
                 command, notification);
     }
 
@@ -421,7 +472,8 @@ public class RepairOrders {
     List<UUID> due(Instant now) {
         return db.queryForList("""
                 SELECT id FROM repair_order r WHERE deadline<=?
-                AND NOT EXISTS (SELECT 1 FROM repair_command c WHERE c.order_id=r.id AND c.operation='START' AND c.completed_at IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM repair_command c WHERE c.order_id=r.id AND c.operation='START'
+                                AND c.completed_at IS NULL AND c.status<>'REJECTED')
                 AND NOT EXISTS
                   (SELECT 1 FROM repair_escalation e WHERE e.order_id=r.id AND e.cycle=r.cycle)
                 ORDER BY deadline,id LIMIT 100
@@ -436,12 +488,16 @@ public class RepairOrders {
     @Transactional
     public void escalate(UUID id) {
         Locked current = locked(id);
-        if (commands.pending(id) == null) markOverdue(current.ticket, current.room, clock.instant());
+        if (!"START".equals(commands.pending(id))) markOverdue(current.ticket, current.room, clock.instant());
     }
 
     private void markOverdue(Ticket t, RoomInfo room, Instant now) {
         if (t.deadline == null || now.isBefore(t.deadline)) return;
-        String phase = t.status == State.IN_PROGRESS ? "RESOLUTION" : "RESPONSE";
+        String phase = switch (t.status) {
+            case IN_PROGRESS -> "RESOLUTION";
+            case AWAITING_ACCEPTANCE -> "ACCEPTANCE";
+            default -> "RESPONSE";
+        };
         int inserted = db.update("""
                 INSERT INTO repair_escalation(order_id,cycle,phase,deadline) VALUES (?,?,?,?)
                 ON CONFLICT (order_id,cycle) DO NOTHING
@@ -476,7 +532,11 @@ public class RepairOrders {
     }
 
     private static String overdueReason(String phase) {
-        return phase.equals("RESPONSE") ? "已到响应时限，维修人员尚未开工" : "已到处理时限，本轮维修尚未完工";
+        return switch (phase) {
+            case "ACCEPTANCE" -> "验收已超时，请调度员核实维修结果并处理";
+            case "RESOLUTION" -> "已到处理时限，本轮维修尚未完工";
+            default -> "已到响应时限，维修人员尚未开工";
+        };
     }
 
     private static Timestamp ts(Instant instant) { return Timestamp.from(instant); }

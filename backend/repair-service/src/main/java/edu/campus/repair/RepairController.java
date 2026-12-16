@@ -63,6 +63,11 @@ class RepairController {
         return orders.accept(actor.getName(), id, request.rating, request.note);
     }
 
+    @PostMapping("/{id}/rate")
+    RepairOrders.View rate(Principal actor, @PathVariable UUID id, @RequestBody Evaluation request) {
+        return orders.rate(actor.getName(), id, request.rating, request.note);
+    }
+
     @PostMapping("/{id}/return")
     RepairOrders.View returnForRepair(Principal actor, @PathVariable UUID id, @RequestBody Note request) {
         return orders.returnForRepair(actor.getName(), id, request.note);

@@ -78,6 +78,35 @@ afterEach(() => {
 })
 
 describe('RepairCard operation feedback', () => {
+  it('requires a dispatcher inspection note without asking for a reporter score', async () => {
+    wrapper = mount(RepairCard, { props: { ticket: repair({
+      status: 'AWAITING_ACCEPTANCE', canStart: false, canAccept: true, dispatchAcceptance: true,
+      acceptanceOverdue: true, deadline: '2030-02-06T03:00:00Z',
+      steps: [{ action: 'COMPLETED', actor: 'tech1', at: '2030-02-05T03:00:00Z', note: '更换灯管' }],
+    }) } })
+    expect(wrapper.text()).toContain('验收截止')
+    expect(wrapper.text()).toContain('验收已超时')
+    expect(wrapper.text()).toContain('更换灯管')
+    await wrapper.get('.record-action').trigger('click')
+    expect(wrapper.find('select').exists()).toBe(false)
+    expect(wrapper.get('button.primary').attributes('disabled')).toBeDefined()
+    await wrapper.get('textarea').setValue('  现场通过  ')
+    postMock.mockResolvedValueOnce(repair({ status: 'CLOSED' }))
+    await wrapper.get('form').trigger('submit')
+    expect(postMock).toHaveBeenCalledWith('/repairs/ticket-1/accept', { note: '现场通过' })
+  })
+
+  it('lets the reporter add a score to a closed ticket without accepting it again', async () => {
+    wrapper = mount(RepairCard, { props: { ticket: repair({ status: 'CLOSED', canStart: false, canRate: true }) } })
+    expect(wrapper.get('.record-action').text()).toBe('补充评价')
+    await wrapper.get('.record-action').trigger('click')
+    expect(wrapper.get('button.primary').attributes('disabled')).toBeDefined()
+    await wrapper.get('select').setValue('4')
+    postMock.mockResolvedValueOnce(repair({ status: 'CLOSED', rating: 4 }))
+    await wrapper.get('form').trigger('submit')
+    expect(postMock).toHaveBeenCalledWith('/repairs/ticket-1/rate', { rating: 4, note: '' })
+  })
+
   it('T-10 shows accessible feedback and sends one POST during rapid start clicks', async () => {
     const response = deferred<RepairTicket>()
     postMock.mockReturnValueOnce(response.promise)

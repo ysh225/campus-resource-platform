@@ -36,10 +36,20 @@ export const stepLabels: Record<string, string> = {
   COMPLETED: '提交完工',
   RETURNED: '退回返修',
   ACCEPTED: '验收通过',
+  DISPATCH_ACCEPTED: '调度员验收通过',
+  DISPATCH_RETURNED: '调度员退回返修',
+  RATED: '报修人补充评价',
+  ACCEPTANCE_ESCALATED: '验收超时已升级',
   RESPONSE_ESCALATED: '响应超时已升级',
   RESOLUTION_ESCALATED: '维修超时已升级',
   COMMAND_REVIEWED: '命令人工核验',
   COMMAND_RETRIED: '命令重新发起',
+}
+
+export function stepNote(action: string, note: string | null) {
+  if (!note || !['COMMAND_REVIEWED', 'COMMAND_RETRIED'].includes(action)) return note
+  const operations: Record<string, string> = { START: '维修开工', ACCEPT: '维修验收', NOTIFY: '维修通知' }
+  return operations[note] || '工单处理'
 }
 
 export type RepairTicket = RoomLocation & {
@@ -63,4 +73,7 @@ export type RepairTicket = RoomLocation & {
   canStart: boolean
   canComplete: boolean
   canAccept: boolean
+  dispatchAcceptance?: boolean
+  acceptanceOverdue?: boolean
+  canRate?: boolean
 }
