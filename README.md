@@ -98,9 +98,10 @@ python3 scripts/smoke-recovery.py --project campus-ci
 
 ## 项目资料
 
-| 文档 | 内容 |
+| 资料 | 查阅内容 |
 | --- | --- |
-| [需求与验收](docs/requirements.md) | 需求编号、业务规则和当前覆盖范围 |
-| [架构设计](docs/architecture.md) | 模块边界、事务与数据归属 |
-| [阶段计划](docs/stages.md) | 五个阶段、各组职责和验收条件 |
-| [开发协作](CONTRIBUTING.md) · [AGENT.md](AGENT.md) | 维护人、接口交接、评审和提交规则 |
+| [软件需求规格说明书](docs/requirements.md) | 角色权限、三类业务规则、跨模块验收场景与测试入口 |
+| [架构设计说明书](docs/architecture.md) | 服务边界、数据模型、接口契约、并发控制与故障恢复 |
+| [端到端测试说明](frontend/e2e/README.md) | 浏览器测试环境、身份与工单用例、故障恢复验证 |
+| [线上发布与回滚手册](deploy/online/README.md) | 环境配置、测试验收、生产审批、版本核对与回退 |
+| [项目开发约定](AGENT.md) | 改动范围、接口变更、验证与交接要求 |
