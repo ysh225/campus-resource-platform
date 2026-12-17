@@ -97,14 +97,43 @@ jobs:
           test -z "$remaining"
   deploy-shared-test:
     needs: compose-smoke
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && vars.CAMPUS_SHARED_TEST_ENABLED == 'true'
-    runs-on: [self-hosted, campus-test]
-    environment: campus-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
       group: campus-shared-test
       cancel-in-progress: false
-    env:
-      CAMPUS_TEST_ENV_FILE: ${{ vars.CAMPUS_TEST_ENV_FILE }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/deploy-test.py --env-file "$CAMPUS_TEST_ENV_FILE" --revision "$GITHUB_SHA"
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build immutable release
+        run: |
+          deploy/online/package.sh "$GITHUB_SHA" "$RUNNER_TEMP/releases" "$(git log -1 --format=%s)"
+          tar -C "$RUNNER_TEMP/releases/$GITHUB_SHA" -cJf "$RUNNER_TEMP/campus.tar.xz" .
+      - name: Check develop head
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/branches/develop" --jq .commit.sha)
+          if [[ $latest == "$GITHUB_SHA" ]]; then echo "current=true" >> "$GITHUB_OUTPUT"
+          else echo "A newer commit superseded this run." >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Deploy and verify persistent test environment
+        if: steps.head.outputs.current == 'true'
+        env:
+          DELIVERY_KEY: ${{ secrets.CAMPUS_DELIVERY_KEY }}
+          DELIVERY_HOST_KEY: ${{ vars.CAMPUS_DELIVERY_HOST_KEY }}
+          DELIVERY_HOST: ${{ vars.CAMPUS_DELIVERY_HOST }}
+        run: |
+          bash deploy/online/dispatch.sh test "$RUNNER_TEMP/campus.tar.xz"
+          curl -fsS --retry 3 "https://$DELIVERY_HOST/test/version.json" | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          echo "Tested [shared site](https://$DELIVERY_HOST/test/) · \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"

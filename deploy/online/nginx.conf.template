@@ -1,3 +1,13 @@
+map $uri $campus_test_login {
+    default "";
+    /test/api/login $binary_remote_addr;
+}
+limit_req_zone $campus_test_login zone=campus_test_login:1m rate=30r/m;
+map $upstream_http_set_cookie $campus_test_cookie {
+    default "";
+    "~^SESSION=([^;]+)" "CAMPUS_TEST=$1; Path=/test/; Secure; HttpOnly; SameSite=Lax";
+    "~^SESSION=;" "CAMPUS_TEST=; Path=/test/; Max-Age=0; Secure; HttpOnly; SameSite=Lax";
+}
 limit_req_zone $binary_remote_addr zone=campus_login:2m rate=30r/m;
 server {
     listen 80 default_server;
@@ -18,6 +28,7 @@ server {
     proxy_set_header Host __PUBLIC_IP__;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-For $remote_addr;
+    include /etc/nginx/campus-test-locations.conf;
     location = /api/login {
         limit_req zone=campus_login burst=20 nodelay;
         limit_req_status 429;

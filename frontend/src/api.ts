@@ -31,7 +31,7 @@ export class ApiError extends Error {
 }
 
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
-  const response = await fetch('/api' + path, { credentials: 'same-origin', ...init })
+  const response = await fetch((window.location.pathname.startsWith('/test/') ? '/test/api' : '/api') + path, { credentials: 'same-origin', ...init })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     if (response.status === 401 && path !== '/me' && path !== '/login') {

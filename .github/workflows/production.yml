@@ -1,0 +1,70 @@
+name: Production release
+run-name: ${{ inputs.action }} · ${{ inputs.commit }} · @${{ github.actor }}
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 已通过共享测试的 develop 最新提交号（完整 40 位）
+        type: string
+        required: true
+      action:
+        description: preview 仅核验，publish 表示批准将该版本发布至生产
+        type: choice
+        options: [preview, publish]
+        default: preview
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: campus-production
+  cancel-in-progress: false
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    steps:
+      - name: Require a fresh manual decision for the tested develop head
+        env:
+          COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/develop
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$COMMIT" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/develop" --jq .commit.sha)" = "$COMMIT"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?event=push&branch=develop&head_sha=$COMMIT" |
+            jq -e '.workflow_runs[0].conclusion == "success"'
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify release or apply approval
+        env:
+          MODE: ${{ inputs.action }}
+          DELIVERY_KEY: ${{ secrets.CAMPUS_DELIVERY_KEY }}
+          DELIVERY_HOST_KEY: ${{ vars.CAMPUS_DELIVERY_HOST_KEY }}
+          DELIVERY_HOST: ${{ vars.CAMPUS_DELIVERY_HOST }}
+        run: |
+          bash deploy/online/dispatch.sh "$MODE"
+          echo "$MODE · $GITHUB_SHA · @$GITHUB_ACTOR" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $MODE == publish ]]; then
+            curl -fsS --retry 3 "https://$DELIVERY_HOST/version.json" | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          fi
+  tag:
+    needs: approve
+    if: inputs.action == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Record deployed revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="prod-$GITHUB_SHA"
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          fi

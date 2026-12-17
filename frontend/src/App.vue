@@ -1,4 +1,5 @@
 <script setup lang="ts">
+const sharedTest = window.location.pathname.startsWith('/test/')
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, endSession, explain, request, type User } from './api'
 import LoginView from './components/LoginView.vue'
@@ -79,7 +80,7 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
 <template>
   <header class="masthead">
     <div class="mast-inner">
-      <div class="brand"><img src="/campus.svg" alt="" width="38" height="38" /><span>校园资源服务平台</span></div>
+      <div class="brand"><img src="/campus.svg" alt="" width="38" height="38" /><span>{{ sharedTest ? '校园资源服务平台 · 测试' : '校园资源服务平台' }}</span></div>
       <div v-if="user" class="account"><span>{{ user.displayName }}</span><button class="quiet" :disabled="leaving" @click="logout">退出登录</button></div>
     </div>
   </header>

@@ -94,7 +94,7 @@ python3 scripts/smoke-recovery.py --project campus-ci
 
 ## 共享测试环境
 
-在配备 Docker Compose v2 和 Python 3 的测试主机上，为本项目准备独立的配置文件、端口和数据库卷。使用 `python3 scripts/deploy-test.py --env-file /path/to/test.env --revision <版本标识>` 部署。脚本串行执行部署，通过网关健康检查后在配置目录写入 `deployment.json`。GitHub 的 `campus-test` 环境使用带 `campus-test` 标签的自托管 runner，变量 `CAMPUS_SHARED_TEST_ENABLED=true` 和 `CAMPUS_TEST_ENV_FILE` 指向的配置文件就绪后，develop 的推送通过构建与整栈检查即触发部署。
+推送到 `develop` 后，GitHub Actions 先在临时环境完成自动化测试，再将通过检查的最新提交部署到常驻的 `/test/`。测试环境使用独立数据库、邮件和登录会话，固定演示时间为北京时间 2026-12-07 09:00。在 `/test/version.json` 查看测试版本。生产环境使用实际时间，发布须在 [Production release](.github/workflows/production.yml) 手动选择 `publish` 并确认完整提交号。详见[发布与回滚](deploy/online/README.md)。
 
 ## 项目资料
 

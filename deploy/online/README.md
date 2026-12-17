@@ -63,7 +63,18 @@ ops/campus prod status
 
 `/health` 汇总各服务的就绪状态，`/version.json` 提供版本、提交号和变更说明。部署程序核对前端与各后端容器的版本标签后，更新 `shared/<环境>/current`、`previous` 和 `history`。发布和回退期间的 PostgreSQL 备份存放在 `backups/`。
 
-GitHub Actions 的 `compose-smoke` 在临时环境执行整栈测试。仓库里的 `deploy-shared-test` 是另一条共享测试入口，依赖自托管运行器和环境变量。首次上线通过主机脚本验收，GitHub 共享测试部署步骤处于跳过状态。
+## GitHub Actions 发布
+
+推送 `develop` 后，`Build and test` 完成临时整栈检查，随后为最新提交构建发布包。受限 SSH 入口在主机校验 GitHub OIDC 签名、仓库、事件、工作流、分支及提交号。测试部署执行 `campus test verify`，保留数据库，运行各模块冒烟检查并核对历史记录。共享测试站位于 `/test/`，版本见 `/test/version.json`，生产入口为 `/`。两者使用不同会话名，测试代理只传递测试 Cookie。两个入口共用浏览器源，适用于同一团队的受信代码。
+
+在 GitHub **Actions → Production release → Run workflow** 选择 `develop`，填入共享测试通过的最新 40 位提交号。默认 `preview` 只核验。授权审批人选 `publish` 并运行即批准该次发布。工作流核对对应 CI 的成功状态，主机要求全新手动触发、审批账号 ID 在许可名单内且提交号与测试站当前版本一致。复用测试包调用 `campus prod publish`，核对公网版本后记录 `prod-<提交号>` 标签。重试生产审批需要重新发起，发布记录保存在 Actions 和主机 `shared/run-<run_id>-<attempt>`。主机保留原有人工回退入口。
+
+### 接入已有双环境主机
+
+1. 在已验收的主机 `/opt/campus/ops` 安装经审阅的 `receive.py`、`test_delivery.py`、`install-delivery.sh`。用 Python 3.11 在 `/opt/campus/delivery-venv` 安装 PyJWT 和 cryptography。进入 ops 目录执行 `../delivery-venv/bin/python -m unittest test_delivery`。
+2. 生成专用 Ed25519 密钥。以 root 运行 `bash /opt/campus/ops/install-delivery.sh /绝对路径/专用公钥 审批人数字ID ...`。脚本安装受限账号、固定命令和当前生产版 Compose、部署依赖与冒烟脚本的文件摘要。更改这些文件时，先独立审查并更新主机 `ops/trusted.json`，再部署。主机须能访问 GitHub Actions 的 OIDC 公钥端点。
+3. 仓库 Actions Secret `CAMPUS_DELIVERY_KEY` 保存受限私钥。Actions Variables `CAMPUS_DELIVERY_HOST` 和 `CAMPUS_DELIVERY_HOST_KEY` 分别保存主机地址和经过核验的 Ed25519 known_hosts 行。运行器需能通过 SSH 连接主机。生产主机管理密钥留在运维端。
+4. 安装下方 HTTPS 配置。检查共享测试部署日志和版本，执行一次生产 `preview`。上线前复核版本差异和数据库兼容性。
 
 ## HTTPS 入口
 
@@ -72,6 +83,7 @@ GitHub Actions 的 `compose-smoke` 在临时环境执行整栈测试。仓库里
 ```bash
 /opt/campus/acme/bin/certbot certonly --preferred-profile shortlived \
   --webroot -w /usr/share/nginx/html --ip-address "$PUBLIC_IP"
+install -m 644 deploy/online/test-locations.conf /etc/nginx/campus-test-locations.conf
 sed "s/__PUBLIC_IP__/$PUBLIC_IP/g" deploy/online/nginx.conf.template > /etc/nginx/conf.d/campus.conf
 nginx -t && systemctl reload nginx
 install -D -m 750 deploy/online/reload-campus /etc/letsencrypt/renewal-hooks/deploy/reload-campus
