@@ -139,6 +139,53 @@ class SeatServiceTest {
     }
 
     @Test
+    void currentHourCanBeBookedAndCheckedInFromCreationTime() {
+        Instant now = START.plusSeconds(4 * 3600 + 32 * 60);
+        clock.moveTo(now);
+        assertTrue(seats.time().canBookCurrentHour());
+        denied(HttpStatus.BAD_REQUEST, () -> seats.search("test-s1",DAY,12,14,"test-cs",null));
+        denied(HttpStatus.BAD_REQUEST, () -> seats.book("test-s1","test-cs-A",DAY,12,14));
+        assertEquals(1, seats.search("test-s1",DAY,13,14,"test-cs",null).size());
+        var booking = seats.book("test-s1","test-cs-A",DAY,13,14);
+        assertEquals(now.plusSeconds(900), booking.checkInDeadline());
+        denied(HttpStatus.CONFLICT, () -> seats.book("test-s2","test-cs-A",DAY,13,14));
+        clock.moveTo(now.plusSeconds(599));
+        deadlines.processDue();
+        assertEquals(0, messageCount(booking));
+        clock.moveTo(now.plusSeconds(600));
+        deadlines.processDue();
+        deadlines.processDue();
+        assertEquals(1, messageCount(booking));
+        clock.moveTo(now.plusSeconds(899));
+        var code = seats.displayCode("test-room","test-cs").code();
+        assertEquals("CHECKED_IN", seats.checkIn("test-s1",booking.id(),code).status());
+    }
+
+    @Test
+    void currentHourRebookingGetsItsOwnWindowCappedByTheEnd() {
+        Instant now = START.plusSeconds(4 * 3600 + 32 * 60);
+        clock.moveTo(now);
+        var original = seats.book("test-s1","test-cs-A",DAY,13,14);
+        clock.moveTo(now.plusSeconds(900));
+        denied(HttpStatus.CONFLICT, () -> seats.checkIn("test-s1",original.id(),"BAD"));
+        deadlines.processDue();
+        assertEquals("MISSED", seats.history("test-s1").getFirst().status());
+        Instant end = START.plusSeconds(5 * 3600);
+        clock.moveTo(end.minusSeconds(1));
+        var retry = seats.book("test-s1",original.seatId(),DAY,13,14);
+        assertEquals(end, retry.checkInDeadline());
+        deadlines.processDue();
+        assertEquals(0, messageCount(retry));
+        clock.moveTo(end);
+        denied(HttpStatus.CONFLICT, () -> seats.checkIn("test-s1",retry.id(),"BAD"));
+        denied(HttpStatus.BAD_REQUEST, () -> seats.book("test-s2","test-lib-A",DAY,13,14));
+        deadlines.processDue();
+        deadlines.processDue();
+        assertEquals(1, messageCount(retry));
+        assertTrue(seats.history("test-s1").stream().allMatch(record -> record.status().equals("MISSED")));
+    }
+
+    @Test
     void checkInRequiresOwnReservationTodaysRoomCodeAndHalfOpenWindow() {
         var booking = seats.book("test-s1","test-cs-A",DAY,10,11);
         denied(HttpStatus.FORBIDDEN, () -> seats.displayCode("test-s1","test-cs"));

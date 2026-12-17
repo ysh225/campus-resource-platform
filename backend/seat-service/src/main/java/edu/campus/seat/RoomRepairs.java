@@ -68,7 +68,7 @@ public class RoomRepairs {
             SELECT b.id,b.username,s.label,b.starts_at,b.ends_at,b.checked_in_at
             FROM seat_reservation b JOIN seat_catalog s ON s.id=b.seat_id
             WHERE s.room_id=? AND b.ends_at>? AND b.missed_at IS NULL AND b.repair_ticket IS NULL
-            AND (b.checked_in_at IS NOT NULL OR b.starts_at>?)
+            AND (b.checked_in_at IS NOT NULL OR GREATEST(b.starts_at,b.created_at)>?)
             ORDER BY b.id FOR UPDATE OF b
             """, (rs, n) -> new Booking(rs.getObject("id", UUID.class), rs.getString("username"),
                 rs.getString("label"), rs.getTimestamp("starts_at").toInstant(),

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { explain, hourLabel, post, request, type Booking, type User, type CampusTime } from '../api'
+import { deadlineLabel, useSeatClock } from './seatClock'
 import RecordHeader from './RecordHeader.vue'
 import RecordSchedule from './RecordSchedule.vue'
 
@@ -12,10 +13,7 @@ const hasSeats = props.user.permissions.includes('SEAT_BOOK')
 const hasRooms = props.user.permissions.includes('ROOM_APPLY')
 const applications = ref<Application[]>([])
 const bookings = ref<Booking[]>([])
-const clock = ref<CampusTime | null>(null)
-const now = ref(0)
-let readAt = 0
-let timer: number | undefined
+const { clock, now, today, hour, sync } = useSeatClock()
 const loading = ref(true)
 const error = ref('')
 const codes = ref<Record<string,string>>({})
@@ -33,6 +31,11 @@ const reusing = ref<Booking | null>(null)
 const reuseDate = ref('')
 const reuseHour = ref(9)
 const reuseHours = ref(1)
+const minimum = computed(() => reuseDate.value === today.value ? hour.value : 0)
+watch(reuseDate, () => {
+  reuseHour.value = Math.max(reuseHour.value, minimum.value)
+  reuseHours.value = Math.min(reuseHours.value, 24 - reuseHour.value)
+})
 const reuseError = ref('')
 const message = ref('')
 function choose(b: Booking) {
@@ -42,7 +45,7 @@ function choose(b: Booking) {
   }
   reusing.value = b
   reuseError.value = ''
-  const day = clock.value?.date || b.date
+  const day = today.value
   reuseDate.value = new Date(Date.parse(day+'T12:00:00Z') + 86400000).toISOString().slice(0,10)
   reuseHour.value = b.startHour
   reuseHours.value = Math.min(clock.value?.maxHours || 4, b.endHour - b.startHour)
@@ -71,9 +74,7 @@ async function load() {
   if (seats.status === 'fulfilled' && seats.value) {
     const [records, time] = seats.value
     bookings.value = records
-    clock.value = time
-    readAt = performance.now()
-    updateClock()
+    sync(time)
   } else if (seats.status === 'rejected') {
     bookings.value = []
     error.value = '座位预约读取失败。' + explain(seats.reason)
@@ -86,13 +87,10 @@ async function load() {
   }
   loading.value = false
 }
-function updateClock() {
-  if (clock.value) now.value = Date.parse(clock.value.now) + (clock.value.fixed ? 0 : performance.now() - readAt)
-}
 function checkWindow(booking: Booking) {
-  const difference = now.value - Date.parse(booking.date + 'T' + hourLabel(booking.startHour) + ':00+08:00')
-  if (difference < 0) return '未到签到时间'
-  return difference < 15 * 60000 ? '可签到' : '签到已截止'
+  const start = Date.parse(booking.date + 'T' + hourLabel(booking.startHour) + ':00+08:00')
+  if (now.value < start) return '未到签到时间'
+  return now.value < Date.parse(booking.checkInDeadline) ? '可签到' : '签到已截止'
 }
 function bookingStatus(booking: Booking) {
   switch (booking.status) {
@@ -120,8 +118,7 @@ async function checkIn(booking: Booking) {
   } catch (e) { feedback.value[booking.id] = { message: explain(e), failed: true } }
   finally { saving.value = '' }
 }
-onMounted(() => { void load(); timer = window.setInterval(updateClock,1000) })
-onUnmounted(() => window.clearInterval(timer))
+onMounted(load)
 </script>
 <template>
   <div class="page-title"><h1>我的预约</h1><button class="quiet" :disabled="loading || !!saving" @click="load">刷新</button></div>
@@ -142,10 +139,13 @@ onUnmounted(() => window.clearInterval(timer))
         <p v-if="b.status === 'CANCELLED_REPAIR'" class="record-note" data-tone="warning">
           {{ b.cancelReason || '场地维修' }}，本次免记违约。
         </p>
-        <form v-if="b.status === 'RESERVED' && checkWindow(b) === '可签到'" class="inline-form" @submit.prevent="checkIn(b)">
-          <label>教室签到码<input v-model="codes[b.id]" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="输入教室屏幕上的编码" /></label>
-          <button class="primary" :disabled="!!saving || !codes[b.id]?.trim()">签到</button>
-        </form>
+        <template v-if="b.status === 'RESERVED' && checkWindow(b) === '可签到'">
+          <p class="muted">请在 {{ deadlineLabel(b.checkInDeadline) }} 前签到</p>
+          <form class="inline-form" @submit.prevent="checkIn(b)">
+            <label>教室签到码<input v-model="codes[b.id]" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="输入教室屏幕上的编码" /></label>
+            <button class="primary" :disabled="!!saving || !codes[b.id]?.trim()">签到</button>
+          </form>
+        </template>
         <p v-if="b.status === 'RESERVED' && checkWindow(b) === '未到签到时间'" class="muted">开始后 15 分钟内可签到</p>
         <div class="record-footer">
           <details v-if="b.reference || b.repairReference" class="record-details">
@@ -160,9 +160,10 @@ onUnmounted(() => window.clearInterval(timer))
           </button>
         </div>
         <form v-if="reusing?.id === b.id" class="record-form" @submit.prevent="rebook">
-          <div class="form-grid"><label>新预约日期<input type="date" v-model="reuseDate" :min="clock?.date" required></label>
-          <label>新开始整点<input type="number" min="0" max="23" v-model.number="reuseHour" required></label>
+          <div class="form-grid"><label>新预约日期<input type="date" v-model="reuseDate" :min="today" required></label>
+          <label>新开始整点<input type="number" :min="minimum" max="23" v-model.number="reuseHour" required></label>
           <label>预约小时数<input type="number" min="1" :max="Math.min(clock?.maxHours || 4, 24 - reuseHour)" v-model.number="reuseHours" required></label></div>
+          <p v-if="reuseDate === today && reuseHour === hour" class="muted">下单后 15 分钟内签到，最晚至预约结束。</p>
           <p v-if="reuseError" role="alert" class="alert">{{ reuseError }}</p>
           <div class="actions"><button class="primary" :disabled="!!saving">确认新预约</button></div>
         </form>

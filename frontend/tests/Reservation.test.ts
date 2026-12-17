@@ -130,3 +130,50 @@ it('merges only personal room requests with seat reservations and separates filt
   expect(app.text()).toContain('未签到违约')
   expect(app.text()).not.toContain('小组汇报')
 })
+
+it('offers the current seat hour at 13:32 while room requests still start at 14:00', async () => {
+  const now = '2026-12-07T05:32:00Z'
+  vi.mocked(request).mockImplementation(async path => {
+    if (path === '/me') return {username:'test', permissions:['SEAT_BOOK','ROOM_APPLY']}
+    if (path === '/rooms/time') return {date:'2026-12-07',hour:13,minute:32,maxHours:4,fixed:true,now}
+    if (path === '/rooms' || path === '/room-applications/rooms') return rooms
+    return []
+  })
+  const app = mount(App, { global: { stubs: { RepairDesk: true } } })
+  await flushPromises()
+  expect(app.get('.filters select option').text()).toBe('13:00')
+  expect(request).toHaveBeenCalledWith('/seats?date=2026-12-07&startHour=13&endHour=14')
+  const date = app.get('.filters input[type=date]')
+  await date.setValue('2026-12-08')
+  await app.get('.filters select').setValue('9')
+  await date.setValue('2026-12-07')
+  expect((app.get('.filters select').element as HTMLSelectElement).value).toBe('13')
+  await app.findAll('.reservation-modes button')[1].trigger('click')
+  await flushPromises()
+  await app.get('.form-grid input[type=date]').setValue('2026-12-07')
+  expect(app.get('.form-grid select option').text()).toBe('14:00')
+})
+
+it('shows the actual sign-in cutoff and lets a student reuse a seat in the current hour', async () => {
+  const app = await openWorkbench('SEAT_BOOK')
+  const date = '2026-12-07'
+  const booking = { date, id:'seat', seatId:'s', roomName:'阅览室', seatLabel:'A1',
+    startHour:13, endHour:14, status:'RESERVED', checkInDeadline:'2026-12-07T05:47:00Z' }
+  vi.mocked(request).mockImplementation(async path => {
+    if (path === '/rooms/time') return {date,hour:13,minute:32,maxHours:4,fixed:true,now:'2026-12-07T05:32:00Z'}
+    if (path === '/reservations') return [booking, {...booking,id:'old',seatId:'old-seat',seatLabel:'A2',
+      startHour:9,endHour:10,status:'MISSED'}]
+    return []
+  })
+  await app.findAll('.tabs button')[1].trigger('click')
+  await flushPromises()
+  expect(app.text()).toContain('请在 13:47:00 前签到')
+  expect(app.findAll('.inline-form')).toHaveLength(1)
+  await app.findAll('.record-action')[1].trigger('click')
+  await app.get('.record-form input[type=date]').setValue(date)
+  const hour = app.get('.record-form input[type=number]')
+  expect(hour.attributes('min')).toBe('13')
+  expect((hour.element as HTMLInputElement).value).toBe('13')
+  await app.get('.record-form').trigger('submit')
+  expect(post).toHaveBeenCalledWith('/reservations', {seatId:'old-seat',date,startHour:13,endHour:14})
+})

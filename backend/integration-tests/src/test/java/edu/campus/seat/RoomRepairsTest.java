@@ -107,6 +107,17 @@ class RoomRepairsTest {
     }
 
     @Test
+    void repairDuringCurrentHourGracePeriodCancelsWithoutPenalty() {
+        clock.moveTo(START.plusSeconds(32 * 60));
+        var booking = seats.book(STUDENT, seat, DAY, 9, 10);
+        start(UUID.randomUUID());
+        clock.moveTo(START.plusSeconds(48 * 60));
+        deadlines.processDue();
+        assertEquals("CANCELLED_REPAIR", history(booking.id()).status());
+        assertEquals(0, catalog.stats(MANAGER, DAY, room).getFirst().violations());
+    }
+
+    @Test
     void aRepairAtTheCheckInCutoffDoesNotReclassifyAnExistingNoShow() {
         var expired = seats.book(STUDENT, seat, DAY, 9, 10);
         var future = seats.book(STUDENT, seat, DAY, 10, 11);

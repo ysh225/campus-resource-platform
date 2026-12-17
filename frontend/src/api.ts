@@ -7,7 +7,7 @@ export type Seat = RoomLocation & { id: string; roomId: string; roomName: string
 export type Booking = RoomLocation & {
   id: string; reference: string; seatId: string; roomId: string; roomName: string; seatLabel: string
   date: string; startHour: number; endHour: number; status: 'RESERVED' | 'CHECKED_IN' | 'MISSED' | 'CANCELLED_REPAIR'
-  repairReference: string | null; cancelReason: string | null
+  checkInDeadline: string; repairReference: string | null; cancelReason: string | null
 }
 export type CampusTime = { now: string; date: string; hour: number; minute: number; maxHours: number; fixed: boolean; canBookCurrentHour: boolean }
 export type DailyCode = RoomLocation & { roomId: string; roomName: string; date: string; code: string }

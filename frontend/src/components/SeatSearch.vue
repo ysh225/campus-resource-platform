@@ -3,12 +3,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ApiError, explain, hourLabel, outlets, post, request, type Booking, type CampusTime, type Outlet, type Room, type Seat } from '../api'
 
 import { compareRooms, roomAddress, useRoomPages } from '../rooms'
+import { useSeatClock } from './seatClock'
 import BuildingFilter from './BuildingFilter.vue'
 import RoomPagination from './RoomPagination.vue'
 
 const emit = defineEmits<{ booked: [] }>()
 const rooms = ref<Room[]>([])
-const campus = ref<CampusTime | null>(null)
+const { clock: campus, today, hour: currentHour, sync } = useSeatClock()
 const date = ref('')
 const start = ref(8)
 const duration = ref(1)
@@ -23,7 +24,13 @@ const loading = ref(false)
 const saving = ref(false)
 let revision = 0
 const end = computed(() => start.value + duration.value)
-const hours = Array.from({length: 24}, (_, i) => i)
+const minimum = computed(() => date.value === today.value ? currentHour.value : 0)
+const hours = computed(() => Array.from({length: 24 - minimum.value}, (_, i) => minimum.value + i))
+watch([today, minimum], () => {
+  if (!campus.value || !date.value) return
+  if (date.value < today.value) date.value = today.value
+  if (start.value < minimum.value) start.value = minimum.value
+})
 const groups = computed(() => {
   const byRoom = new Map<string, Seat[]>()
   for (const seat of seats.value) {
@@ -50,11 +57,11 @@ async function prepare() {
   setupError.value = ''
   try {
     const [clock, spaces] = await Promise.all([request<CampusTime>('/rooms/time'), request<Room[]>('/rooms')])
-    const earliest = Math.max(8, clock.hour + (clock.canBookCurrentHour ? 0 : 1))
+    const earliest = Math.max(8, clock.hour)
     date.value = earliest < 22 ? clock.date : nextDay(clock.date)
     start.value = earliest < 22 ? earliest : 8
     rooms.value = spaces
-    campus.value = clock
+    sync(clock)
   } catch (e) { setupError.value = explain(e) }
 }
 
@@ -102,11 +109,12 @@ onMounted(prepare)
       <h2>筛选条件</h2>
       <p v-if="campus.fixed" class="clock">演示时间　{{ campus.date }} {{ hourLabel(campus.hour).slice(0,3) }}{{ String(campus.minute).padStart(2, '0') }}</p>
       <fieldset class="filters" :disabled="saving">
-        <label>日期<input v-model="date" type="date" :min="campus.date" required /></label>
+        <label>日期<input v-model="date" type="date" :min="today" required /></label>
         <div class="pair">
           <label>开始时间<select v-model.number="start"><option v-for="hour in hours" :key="hour" :value="hour">{{ hourLabel(hour) }}</option></select></label>
           <label>时长<select v-model.number="duration"><option v-for="h in campus.maxHours" :key="h" :value="h">{{ h }} 小时</option></select></label>
         </div>
+        <p v-if="date === today && start === currentHour" class="muted">下单后 15 分钟内签到，最晚至预约结束。</p>
         <BuildingFilter v-model="building" :rooms="rooms" />
         <label>插座<select v-model="outlet"><option value="">全部类型</option><option v-for="(text,k) in outlets" :key="k" :value="k">{{ text }}</option></select></label>
       </fieldset>

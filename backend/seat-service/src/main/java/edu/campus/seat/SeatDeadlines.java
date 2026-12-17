@@ -11,6 +11,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.UUID;
 
@@ -44,11 +45,13 @@ public class SeatDeadlines {
                         """
 SELECT b.id,s.room_id FROM seat_reservation b JOIN seat_catalog s ON s.id=b.seat_id
 WHERE b.checked_in_at IS NULL AND b.missed_at IS NULL AND b.repair_ticket IS NULL AND (
-    b.starts_at<=? OR (b.starts_at<=? AND b.late_reminded_at IS NULL)
+    b.ends_at<=? OR GREATEST(b.starts_at,b.created_at)<=?
+     OR (GREATEST(b.starts_at,b.created_at)<=? AND b.late_reminded_at IS NULL)
      OR (b.starts_at>? AND b.starts_at<=? AND b.prior_reminded_at IS NULL))
 ORDER BY b.starts_at,b.id LIMIT 256
 """,
                         (rs, n) -> new Due(rs.getObject("id", UUID.class), rs.getString("room_id")),
+                        time(now),
                         time(now.minus(SeatTime.CHECK_IN_WINDOW)),
                         time(now.minusSeconds(600)),
                         time(now),
@@ -65,7 +68,7 @@ ORDER BY b.starts_at,b.id LIMIT 256
         var pending =
                 db.queryForList(
                         """
-SELECT b.username,b.starts_at,b.prior_reminded_at,b.late_reminded_at,r.name,s.label
+SELECT b.username,b.starts_at,b.ends_at,b.created_at,b.prior_reminded_at,b.late_reminded_at,r.name,s.label
 FROM seat_reservation b JOIN seat_catalog s ON b.seat_id=s.id JOIN seat_room r ON s.room_id=r.id
 WHERE b.id=? AND b.checked_in_at IS NULL AND b.missed_at IS NULL AND b.repair_ticket IS NULL FOR UPDATE OF b
 """,
@@ -74,9 +77,11 @@ WHERE b.id=? AND b.checked_in_at IS NULL AND b.missed_at IS NULL AND b.repair_ti
         var row = pending.getFirst();
         Instant now = clock.instant();
         Instant start = ((Timestamp) row.get("starts_at")).toInstant();
-        Duration elapsed = Duration.between(start, now);
+        var window = SeatTime.checkInWindow(start, ((Timestamp) row.get("created_at")).toInstant(),
+                ((Timestamp) row.get("ends_at")).toInstant());
+        Duration elapsed = Duration.between(window.opens(), now);
         String topic, title, body;
-        if (elapsed.compareTo(SeatTime.CHECK_IN_WINDOW) >= 0) {
+        if (!now.isBefore(window.deadline())) {
             topic = "missed";
             title = "预约已因未签到释放";
             body = "本次未在签到窗口内签到，座位已释放，已记一次违约。";
@@ -86,7 +91,9 @@ WHERE b.id=? AND b.checked_in_at IS NULL AND b.missed_at IS NULL AND b.repair_ti
                 && row.get("late_reminded_at") == null) {
             topic = "late";
             title = "请尽快签到";
-            body = "开始后仍未签到，请在开始后 15 分钟内签到。";
+            String cutoff = window.deadline().atZone(SeatTime.CAMPUS_ZONE)
+                    .format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+            body = "请在 " + cutoff + " 前签到。";
             db.update(
                     "UPDATE seat_reservation SET late_reminded_at=? WHERE id=?", time(now), due.id);
         } else if (elapsed.isNegative()
