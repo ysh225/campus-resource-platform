@@ -37,10 +37,17 @@ test.describe('M3 Core Repair Business E2E (WP-02a-3)', () => {
           new URL(response.url()).pathname === '/api/repairs/rooms',
       )
       await reporter.page.getByRole('button', { name: '新建报修' }).click()
-      expect((await roomsPromise).status()).toBe(200)
+      const roomsResponse = await roomsPromise
+      expect(roomsResponse.status()).toBe(200)
+      const rooms: { id: string; building: string | null }[] = await roomsResponse.json()
+      const picker = reporter.page.getByLabel(/^报修教室/)
+      await expect(picker.locator('option')).toHaveCount(rooms.length)
+      await expect(reporter.page.getByRole('navigation', { name: '教室分页' })).toHaveCount(0)
 
       await reporter.page.getByLabel(/^教学楼/).selectOption(manifest.room.building)
-      await reporter.page.getByLabel(/^报修教室/).selectOption(manifest.room.id)
+      const filtered = rooms.filter(room => room.building === manifest.room.building)
+      await expect(picker.locator('option')).toHaveCount(filtered.length)
+      await picker.selectOption(manifest.room.id)
 
       const submitButton = reporter.page.getByRole('button', { name: '提交报修' })
       await expect(submitButton).toBeDisabled()

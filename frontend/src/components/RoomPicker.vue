@@ -4,11 +4,18 @@ import { compareRooms, roomAddress, ROOMS_PER_PAGE, useRoomPages, type RoomOptio
 import BuildingFilter from './BuildingFilter.vue'
 import RoomPagination from './RoomPagination.vue'
 
-const props = defineProps<{ rooms: readonly RoomOption[]; label: string; disabled?: boolean; inline?: boolean }>()
+const props = defineProps<{
+  rooms: readonly RoomOption[]
+  label: string
+  disabled?: boolean
+  inline?: boolean
+  unpaged?: boolean
+}>()
 const selected = defineModel<string>({ required: true })
 const building = ref<string | null>('')
 const listed = computed(() => props.rooms.filter(room => building.value === '' || room.building === building.value).sort(compareRooms))
-const { page, count, visible } = useRoomPages(listed)
+const { page, count, visible: pageRooms } = useRoomPages(listed)
+const visible = computed(() => props.unpaged ? listed.value : pageRooms.value)
 
 function choosePage(next: number) {
   page.value = next
@@ -25,7 +32,9 @@ watch([() => props.rooms, selected], () => {
   const room = props.rooms.find(option => option.id === selected.value)
   if (room) {
     if (building.value !== '' && room.building !== building.value) building.value = room.building
-    page.value = 1 + Math.floor(listed.value.findIndex(option => option.id === room.id) / ROOMS_PER_PAGE)
+    if (!props.unpaged) {
+      page.value = 1 + Math.floor(listed.value.findIndex(option => option.id === room.id) / ROOMS_PER_PAGE)
+    }
   } else {
     if (!listed.value.length) building.value = ''
     choosePage(1)
@@ -53,7 +62,7 @@ watch([() => props.rooms, selected], () => {
         </label>
       </div>
     </fieldset>
-    <RoomPagination :page="page" :count="count" :disabled="disabled" @update:page="choosePage" />
+    <RoomPagination v-if="!unpaged" :page="page" :count="count" :disabled="disabled" @update:page="choosePage" />
   </div>
 </template>
 <style scoped>

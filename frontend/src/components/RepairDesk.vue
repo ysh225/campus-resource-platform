@@ -343,7 +343,7 @@ onBeforeUnmount(() => {
   </div>
 
   <form v-if="creating" class="panel editor" @submit.prevent="submit">
-    <RoomPicker v-model="roomId" :rooms="rooms" label="报修教室" :disabled="loadingRooms || saving" />
+    <RoomPicker v-model="roomId" :rooms="rooms" label="报修教室" unpaged :disabled="loadingRooms || saving" />
     <p v-if="loadingRooms" role="status">正在读取教室…</p>
     <label>故障描述
       <textarea v-model="description" class="field-input" required maxlength="500" rows="3" :disabled="saving"></textarea>
